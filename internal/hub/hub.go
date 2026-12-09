@@ -423,6 +423,7 @@ func (h *Hub) ServeAgentReadLoop(ac *AgentConn) {
 					"os_info":          hb.OSInfo,
 					"agent_version":    hb.AgentVersion,
 					"agent_sha256":     hb.AgentSHA256,
+					"latest_sha256":    latestSHA,
 					"update_available": updateAvail,
 					"cpu_pct":          hb.CPUPct,
 					"mem_pct":          hb.MemPct,

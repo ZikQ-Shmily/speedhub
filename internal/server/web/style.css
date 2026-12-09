@@ -73,8 +73,8 @@ html, body { margin: 0; padding: 0; background: var(--bg); color: var(--fg); fon
 .sidebar { width: 244px; flex-shrink: 0; background: var(--sidebar); border-right: 1px solid var(--border); padding: 18px 14px; display: flex; flex-direction: column; justify-content: space-between; gap: 20px; }
 .sidebar-top { display: flex; flex-direction: column; gap: 22px; }
 .brand-row { display: flex; align-items: center; gap: 10px; padding: 0 4px; }
-.brand-logo { width: 34px; height: 34px; border-radius: 9px; flex-shrink: 0; display: block; }
-.brand-logo-sm { width: 28px; height: 28px; border-radius: 7px; flex-shrink: 0; }
+.brand-logo { width: 34px; height: 34px; max-width: 34px; max-height: 34px; border-radius: 9px; flex-shrink: 0; display: block; }
+.brand-logo-sm { width: 28px; height: 28px; max-width: 28px; max-height: 28px; border-radius: 7px; flex-shrink: 0; }
 .brand-title { font-weight: 700; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .brand-sub { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
@@ -120,6 +120,8 @@ html, body { margin: 0; padding: 0; background: var(--bg); color: var(--fg); fon
 .ip-btn { background: none; border: none; color: var(--fg); font-size: 12px; font-weight: 600; cursor: pointer; padding: 0; }
 .ip-btn:hover { color: var(--primary); text-decoration: underline; }
 .icon-sm { width: 14px; height: 14px; }
+.theme-icon { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; flex-shrink: 0; }
+.theme-icon svg { width: 14px; height: 14px; display: block; }
 
 .field { display: flex; flex-direction: column; gap: 6px; }
 .field label { font-size: 12px; font-weight: 500; color: var(--muted); }

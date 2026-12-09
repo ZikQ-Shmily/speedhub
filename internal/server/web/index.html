@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>SpeedHub — 多节点测速管理端</title>
+  <meta name="speedhub-asset-prefix" content="__ASSET_PREFIX__" />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="stylesheet" href="/style.css" />
 </head>
@@ -12,7 +13,7 @@
   <div id="login-view" class="login-screen hidden">
     <div class="login-card">
       <div class="brand-row">
-        <img src="/favicon.svg" alt="SpeedHub" class="brand-logo" />
+        <img src="/favicon.svg" alt="SpeedHub" class="brand-logo" width="34" height="34" />
         <div>
           <div class="brand-title">SpeedHub</div>
           <div class="brand-sub">Linux / OpenWrt 多节点测速管理端</div>
@@ -39,7 +40,7 @@
     <aside class="sidebar">
       <div class="sidebar-top">
         <div class="brand-row">
-          <img src="/favicon.svg" alt="SpeedHub" class="brand-logo" />
+          <img src="/favicon.svg" alt="SpeedHub" class="brand-logo" width="34" height="34" />
           <div class="min-w-0">
             <div class="brand-title">SpeedHub</div>
             <div class="brand-sub">Linux / OpenWrt 测速调度</div>
@@ -71,15 +72,16 @@
       <header class="topbar">
         <div class="topbar-row">
           <div class="topbar-title-wrap min-w-0">
-            <img src="/favicon.svg" alt="SpeedHub" class="brand-logo-sm mobile-only" />
+            <img src="/favicon.svg" alt="SpeedHub" class="brand-logo-sm mobile-only" width="28" height="28" />
             <div class="min-w-0">
               <h1 id="page-title" class="page-title">总览大盘</h1>
               <p id="page-subtitle" class="page-subtitle">实时监控已接入的 Linux / OpenWrt 节点状态、出口归属与带宽测速</p>
             </div>
           </div>
           <div class="topbar-actions">
-            <button id="theme-toggle-btn" type="button" class="btn btn-secondary" title="切换白色 / 暗色主题">
-              <span id="theme-toggle-label">暗色</span>
+            <button id="theme-toggle-btn" type="button" class="btn btn-secondary" title="Switch to Dark theme">
+              <span id="theme-toggle-icon" class="theme-icon" aria-hidden="true"></span>
+              <span id="theme-toggle-label">Dark</span>
             </button>
             <button id="btn-open-dispatch" type="button" class="btn btn-primary">
               <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>

@@ -39,11 +39,15 @@
     { id: 'deploy', label: '节点接入', subtitle: '一键生成通用接入脚本（自动适配 Linux systemd/OpenRC 与 OpenWrt procd，并安装 Ookla CLI）', icon: '<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>' }
   ];
 
+  const assetPrefixMeta = document.querySelector('meta[name="speedhub-asset-prefix"]');
+  const rawAssetPrefix = assetPrefixMeta ? assetPrefixMeta.getAttribute('content') : '';
+  const assetPrefix = (rawAssetPrefix && rawAssetPrefix !== '__ASSET_PREFIX__') ? rawAssetPrefix.replace(/\/+$/, '') : '';
+
   const carrierMeta = {
-    ct: { name: '中国电信', icon: '/icons/isp-ct.png', cls: 'isp-ct', activeCls: 'active-ct' },
-    cm: { name: '中国移动', icon: '/icons/isp-cm.png', cls: 'isp-cm', activeCls: 'active-cm' },
-    cu: { name: '中国联通', icon: '/icons/isp-cu.png', cls: 'isp-cu', activeCls: 'active-cu' },
-    os: { name: '海外 / 云商', icon: '/icons/isp-os.svg', cls: 'isp-os', activeCls: 'active-os' }
+    ct: { name: '中国电信', icon: `${assetPrefix}/icons/isp-ct.png`, cls: 'isp-ct', activeCls: 'active-ct' },
+    cm: { name: '中国移动', icon: `${assetPrefix}/icons/isp-cm.png`, cls: 'isp-cm', activeCls: 'active-cm' },
+    cu: { name: '中国联通', icon: `${assetPrefix}/icons/isp-cu.png`, cls: 'isp-cu', activeCls: 'active-cu' },
+    os: { name: '海外 / 云商', icon: `${assetPrefix}/icons/isp-os.svg`, cls: 'isp-os', activeCls: 'active-os' }
   };
 
   const chartColors = ['var(--chart-1)', 'var(--chart-2)', 'var(--chart-3)', 'var(--chart-4)', 'var(--chart-5)', 'var(--chart-6)'];
@@ -110,7 +114,7 @@
     const code = inferISPCode(ispName, ispCode);
     const meta = carrierMeta[code] || carrierMeta.os;
     const label = (ispName || '').trim() || meta.name;
-    return `<span class="isp-badge ${meta.cls}"><img src="${meta.icon}" alt="${esc(label)}" class="isp-icon" /><span>${esc(label)}</span></span>`;
+    return `<span class="isp-badge ${meta.cls}"><img src="${meta.icon}" alt="${esc(label)}" class="isp-icon" width="15" height="15" /><span>${esc(label)}</span></span>`;
   }
 
   function renderEgressBlockHtml(node) {
@@ -195,10 +199,18 @@
   // ========================
   // Theme (Default White Light) & Auth
   // ========================
+  const sunIconSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
+  const moonIconSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
+
   function applyTheme(theme) {
     document.documentElement.setAttribute('data-theme', theme);
+    const isDark = theme === 'dark';
     const lbl = document.getElementById('theme-toggle-label');
-    if (lbl) lbl.textContent = theme === 'dark' ? '白色主题' : '暗色主题';
+    if (lbl) lbl.textContent = isDark ? 'Light' : 'Dark';
+    const icon = document.getElementById('theme-toggle-icon');
+    if (icon) icon.innerHTML = isDark ? sunIconSvg : moonIconSvg;
+    const btn = document.getElementById('theme-toggle-btn');
+    if (btn) btn.title = isDark ? 'Switch to Light theme' : 'Switch to Dark theme';
   }
 
   function initTheme() {
@@ -340,6 +352,7 @@
         if (data.os_info) node.os_info = data.os_info;
         if (data.agent_version) node.agent_version = data.agent_version;
         if (data.agent_sha256) node.agent_sha256 = data.agent_sha256;
+        if (data.latest_sha256) node.latest_sha256 = data.latest_sha256;
         if (typeof data.update_available === 'boolean') node.update_available = data.update_available;
         node.cpu_pct = data.cpu_pct;
         node.mem_pct = data.mem_pct;
@@ -786,7 +799,7 @@
       return `
         <button type="button" class="carrier-card ${active ? m.activeCls : ''}" data-isp-filter="${code}">
           <span class="carrier-card-left">
-            <img src="${m.icon}" alt="${m.name}" class="isp-icon-lg" />
+            <img src="${m.icon}" alt="${m.name}" class="isp-icon-lg" width="18" height="18" />
             <span>${m.name}</span>
           </span>
           <span class="carrier-card-count">${counts[code]} 个节点</span>
