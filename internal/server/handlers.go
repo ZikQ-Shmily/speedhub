@@ -2,6 +2,8 @@ package server
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -20,6 +22,9 @@ import (
 
 	"github.com/gorilla/websocket"
 )
+
+// ServerVersion is injected at build time via -ldflags.
+var ServerVersion = "dev"
 
 // Config holds server runtime configuration.
 type Config struct {
@@ -56,6 +61,12 @@ func New(cfg Config, st *store.Store, h *hub.Hub) (*Server, error) {
 	chunk := make([]byte, 256*1024)
 	_, _ = rand.Read(chunk)
 
+	manifest := loadAgentManifest(cfg.AgentsDir)
+	h.SetAgentManifest(ServerVersion, manifest)
+	if len(manifest) > 0 {
+		log.Printf("[server] loaded %d bundled agent binaries (version=%s)", len(manifest), ServerVersion)
+	}
+
 	return &Server{
 		cfg:   cfg,
 		store: st,
@@ -70,6 +81,31 @@ func New(cfg Config, st *store.Store, h *hub.Hub) (*Server, error) {
 		},
 		randChunk: chunk,
 	}, nil
+}
+
+func loadAgentManifest(agentsDir string) map[string]hub.AgentBinaryMeta {
+	manifest := make(map[string]hub.AgentBinaryMeta)
+	for _, arch := range []string{"amd64", "arm64", "armv7"} {
+		filename := "speedhub-agent-linux-" + arch
+		fullPath := filepath.Join(agentsDir, filename)
+		f, err := os.Open(fullPath)
+		if err != nil {
+			continue
+		}
+		h := sha256.New()
+		n, copyErr := io.Copy(h, f)
+		_ = f.Close()
+		if copyErr != nil || n == 0 {
+			continue
+		}
+		manifest[arch] = hub.AgentBinaryMeta{
+			Arch:     arch,
+			Filename: filename,
+			SHA256:   hex.EncodeToString(h.Sum(nil)),
+			Size:     n,
+		}
+	}
+	return manifest
 }
 
 // Routes builds the application HTTP router.
@@ -106,6 +142,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("DELETE /api/v1/nodes/{id}", s.auth.RequireAuth(s.handleDeleteNode))
 	mux.HandleFunc("POST /api/v1/speedtests", s.auth.RequireAuth(s.handleDispatchSpeedtest))
 	mux.HandleFunc("GET /api/v1/speedtests/active", s.auth.RequireAuth(s.handleActiveSpeedtests))
+	mux.HandleFunc("POST /api/v1/agents/update", s.auth.RequireAuth(s.handleDispatchAgentUpdate))
 	mux.HandleFunc("GET /api/v1/results", s.auth.RequireAuth(s.handleListResults))
 	mux.HandleFunc("GET /api/v1/results/{id}", s.auth.RequireAuth(s.handleGetResult))
 	mux.HandleFunc("GET /api/v1/enrollment-token", s.auth.RequireAuth(s.handleGetEnrollmentToken))
@@ -435,6 +472,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	var sumDown, sumUp, sumPing float64
 	measuredCount := 0
 	for i := range nodes {
+		s.hub.EnrichNodeUpdateState(&nodes[i])
 		if s.hub.IsConnected(nodes[i].ID) {
 			nodes[i].Status = "online"
 			onlineCount++
@@ -467,6 +505,8 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		},
 		"nodes":            nodes,
 		"active_tasks":     s.hub.ActiveTasks(),
+		"active_updates":   s.hub.ActiveUpdates(),
+		"server_version":   ServerVersion,
 		"results":          results,
 		"enrollment_token": tok,
 		"public_url":       s.detectPublicURL(r),
@@ -480,6 +520,7 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for i := range nodes {
+		s.hub.EnrichNodeUpdateState(&nodes[i])
 		if s.hub.IsConnected(nodes[i].ID) {
 			nodes[i].Status = "online"
 		} else {
@@ -548,6 +589,23 @@ func (s *Server) handleDispatchSpeedtest(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) handleActiveSpeedtests(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"active_tasks": s.hub.ActiveTasks()})
+}
+
+func (s *Server) handleDispatchAgentUpdate(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		NodeIDs     []string `json:"node_ids"`
+		AllOutdated bool     `json:"all_outdated"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "无效的更新请求参数"})
+		return
+	}
+	outcomes, err := s.hub.DispatchAgentUpdate(body.NodeIDs, body.AllOutdated)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"outcomes": outcomes})
 }
 
 func (s *Server) handleListResults(w http.ResponseWriter, r *http.Request) {
@@ -619,10 +677,13 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	ch := s.hub.SubscribeSSE()
 	defer s.hub.UnsubscribeSSE(ch)
 
-	// Send initial snapshot of active tasks
+	// Send initial snapshot of active tasks & agent updates
 	initData, _ := json.Marshal(protocol.UIEvent{
 		Event: "init",
-		Data:  map[string]any{"active_tasks": s.hub.ActiveTasks()},
+		Data: map[string]any{
+			"active_tasks":   s.hub.ActiveTasks(),
+			"active_updates": s.hub.ActiveUpdates(),
+		},
 	})
 	_, _ = fmt.Fprintf(w, "data: %s\n\n", initData)
 	flusher.Flush()

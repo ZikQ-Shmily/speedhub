@@ -77,30 +77,123 @@ func (a *AgentConn) Close() {
 	a.closeMu.Unlock()
 }
 
-// Hub coordinates live agent WebSocket sessions, task execution, egress GeoIP, and browser SSE clients.
+// AgentBinaryMeta describes one pre-built agent binary bundled in the server container.
+type AgentBinaryMeta struct {
+	Arch     string `json:"arch"`
+	Filename string `json:"filename"`
+	SHA256   string `json:"sha256"`
+	Size     int64  `json:"size"`
+}
+
+// ActiveUpdate tracks an in-flight OTA agent update for a node.
+type ActiveUpdate struct {
+	TaskID       string  `json:"task_id"`
+	NodeID       string  `json:"node_id"`
+	NodeName     string  `json:"node_name"`
+	Arch         string  `json:"arch"`
+	TargetSHA256 string  `json:"target_sha256"`
+	Phase        string  `json:"phase"`
+	ProgressPct  float64 `json:"progress_pct"`
+	Message      string  `json:"message"`
+	StartedAt    string  `json:"started_at"`
+
+	ackReceived bool
+	doneCh      chan struct{}
+}
+
+// Hub coordinates live agent WebSocket sessions, task execution, OTA updates, egress GeoIP, and browser SSE clients.
 type Hub struct {
 	store *store.Store
 	geo   *geoip.Resolver
 
-	mu         sync.RWMutex
-	agents     map[string]*AgentConn
-	directIPs  map[string]string
-	running    map[string]*ActiveTask // keyed by node_id
-	taskDone   map[string]chan struct{}
-	sseClients map[chan []byte]struct{}
+	mu            sync.RWMutex
+	serverVersion string
+	agentManifest map[string]AgentBinaryMeta
+	agents        map[string]*AgentConn
+	directIPs     map[string]string
+	running       map[string]*ActiveTask // keyed by node_id
+	updating      map[string]*ActiveUpdate
+	taskDone      map[string]chan struct{}
+	sseClients    map[chan []byte]struct{}
 }
 
 // New creates a new Hub instance.
 func New(st *store.Store) *Hub {
 	return &Hub{
-		store:      st,
-		geo:        geoip.NewResolver(),
-		agents:     make(map[string]*AgentConn),
-		directIPs:  make(map[string]string),
-		running:    make(map[string]*ActiveTask),
-		taskDone:   make(map[string]chan struct{}),
-		sseClients: make(map[chan []byte]struct{}),
+		store:         st,
+		geo:           geoip.NewResolver(),
+		agentManifest: make(map[string]AgentBinaryMeta),
+		agents:        make(map[string]*AgentConn),
+		directIPs:     make(map[string]string),
+		running:       make(map[string]*ActiveTask),
+		updating:      make(map[string]*ActiveUpdate),
+		taskDone:      make(map[string]chan struct{}),
+		sseClients:    make(map[chan []byte]struct{}),
 	}
+}
+
+// SetAgentManifest registers bundled server-side agent binaries and their SHA-256 digests.
+func (h *Hub) SetAgentManifest(version string, manifest map[string]AgentBinaryMeta) {
+	h.mu.Lock()
+	h.serverVersion = version
+	h.agentManifest = manifest
+	h.mu.Unlock()
+}
+
+// InferGoArch resolves a node's binary architecture key ("amd64" | "arm64" | "armv7").
+func InferGoArch(goarch, arch string) string {
+	g := strings.ToLower(strings.TrimSpace(goarch))
+	if g == "amd64" || g == "arm64" || g == "armv7" {
+		return g
+	}
+	a := strings.ToLower(strings.TrimSpace(arch))
+	switch {
+	case strings.Contains(a, "x86_64") || strings.Contains(a, "amd64"):
+		return "amd64"
+	case strings.Contains(a, "aarch64") || strings.Contains(a, "arm64"):
+		return "arm64"
+	case strings.Contains(a, "arm"):
+		return "armv7"
+	default:
+		return ""
+	}
+}
+
+// LatestAgentSHA returns the bundled SHA-256 for the node's architecture if available.
+func (h *Hub) LatestAgentSHA(goarch, arch string) string {
+	key := InferGoArch(goarch, arch)
+	if key == "" {
+		return ""
+	}
+	h.mu.RLock()
+	meta, ok := h.agentManifest[key]
+	h.mu.RUnlock()
+	if !ok {
+		return ""
+	}
+	return meta.SHA256
+}
+
+// EnrichNodeUpdateState sets UpdateAvailable and LatestSHA256 on a Node struct.
+func (h *Hub) EnrichNodeUpdateState(n *store.Node) {
+	latest := h.LatestAgentSHA(n.GoArch, n.Arch)
+	n.LatestSHA256 = latest
+	if latest == "" {
+		n.UpdateAvailable = false
+		return
+	}
+	n.UpdateAvailable = strings.ToLower(strings.TrimSpace(n.AgentSHA256)) != latest
+}
+
+// ActiveUpdates returns a snapshot of all currently running agent OTA updates.
+func (h *Hub) ActiveUpdates() []ActiveUpdate {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	list := make([]ActiveUpdate, 0, len(h.updating))
+	for _, u := range h.updating {
+		list = append(list, *u)
+	}
+	return list
 }
 
 // RegisterAgent registers a new live WebSocket connection for a node and triggers automatic egress refresh.
@@ -310,6 +403,7 @@ func (h *Hub) ServeAgentReadLoop(ac *AgentConn) {
 			var hb protocol.HeartbeatPayload
 			if err := json.Unmarshal(env.Data, &hb); err == nil {
 				_ = h.store.UpdateNodeHeartbeat(ac.NodeID, hb)
+				h.checkUpdateCompleted(ac.NodeID, hb.AgentVersion, hb.AgentSHA256)
 				if geoip.IsPublicIP(hb.DirectIP) {
 					h.mu.Lock()
 					prevDirect := h.directIPs[ac.NodeID]
@@ -321,17 +415,28 @@ func (h *Hub) ServeAgentReadLoop(ac *AgentConn) {
 						go h.ReconcileEgress(ac.NodeID, hb.DirectIP, ac.PeerIP, "")
 					}
 				}
+				latestSHA := h.LatestAgentSHA(hb.GoArch, hb.Arch)
+				updateAvail := latestSHA != "" && strings.ToLower(strings.TrimSpace(hb.AgentSHA256)) != latestSHA
 				h.BroadcastUI("node.heartbeat", map[string]any{
-					"node_id":    ac.NodeID,
-					"os_type":    hb.OSType,
-					"os_info":    hb.OSInfo,
-					"cpu_pct":    hb.CPUPct,
-					"mem_pct":    hb.MemPct,
-					"uptime_sec": hb.UptimeSec,
-					"wan_ip":     hb.WanIP,
-					"has_ookla":  hb.HasOokla,
-					"interfaces": hb.Interfaces,
+					"node_id":          ac.NodeID,
+					"os_type":          hb.OSType,
+					"os_info":          hb.OSInfo,
+					"agent_version":    hb.AgentVersion,
+					"agent_sha256":     hb.AgentSHA256,
+					"update_available": updateAvail,
+					"cpu_pct":          hb.CPUPct,
+					"mem_pct":          hb.MemPct,
+					"uptime_sec":       hb.UptimeSec,
+					"wan_ip":           hb.WanIP,
+					"has_ookla":        hb.HasOokla,
+					"interfaces":       hb.Interfaces,
 				})
+			}
+
+		case protocol.TypeAgentUpdateProgress:
+			var p protocol.AgentUpdateProgress
+			if err := json.Unmarshal(env.Data, &p); err == nil {
+				h.handleUpdateProgress(ac.NodeID, env.TaskID, p)
 			}
 
 		case protocol.TypeSpeedtestProgress:
@@ -653,6 +758,236 @@ func (h *Hub) cleanupActiveTask(nodeID, taskID string) {
 		close(t.doneCh)
 	}
 	h.mu.Unlock()
+}
+
+// DispatchAgentUpdate dispatches OTA self-update commands to selected or all outdated online nodes.
+func (h *Hub) DispatchAgentUpdate(nodeIDs []string, allOutdated bool) ([]DispatchOutcome, error) {
+	if allOutdated {
+		nodes, err := h.store.ListNodes()
+		if err != nil {
+			return nil, err
+		}
+		nodeIDs = make([]string, 0)
+		for i := range nodes {
+			if !h.IsConnected(nodes[i].ID) {
+				continue
+			}
+			h.EnrichNodeUpdateState(&nodes[i])
+			if nodes[i].UpdateAvailable {
+				nodeIDs = append(nodeIDs, nodes[i].ID)
+			}
+		}
+	}
+	if len(nodeIDs) == 0 {
+		return []DispatchOutcome{}, nil
+	}
+
+	seen := make(map[string]bool)
+	outcomes := make([]DispatchOutcome, 0, len(nodeIDs))
+	for _, id := range nodeIDs {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		taskID, err := h.dispatchUpdateOne(id)
+		if err != nil {
+			outcomes = append(outcomes, DispatchOutcome{NodeID: id, Status: "skipped", Message: err.Error()})
+			continue
+		}
+		outcomes = append(outcomes, DispatchOutcome{NodeID: id, TaskID: taskID, Status: "started"})
+	}
+	return outcomes, nil
+}
+
+func (h *Hub) dispatchUpdateOne(nodeID string) (string, error) {
+	node, err := h.store.GetNode(nodeID)
+	if err != nil {
+		return "", fmt.Errorf("节点不存在")
+	}
+	archKey := InferGoArch(node.GoArch, node.Arch)
+	if archKey == "" {
+		return "", fmt.Errorf("无法识别节点架构 (%s)", node.Arch)
+	}
+
+	h.mu.Lock()
+	ac, online := h.agents[nodeID]
+	if !online {
+		h.mu.Unlock()
+		return "", fmt.Errorf("节点离线")
+	}
+	if _, busy := h.running[nodeID]; busy {
+		h.mu.Unlock()
+		return "", fmt.Errorf("节点正在测速中，请稍后更新")
+	}
+	if _, busy := h.updating[nodeID]; busy {
+		h.mu.Unlock()
+		return "", fmt.Errorf("节点正在更新中")
+	}
+	meta, hasBin := h.agentManifest[archKey]
+	if !hasBin || meta.SHA256 == "" {
+		h.mu.Unlock()
+		return "", fmt.Errorf("管理端未内置 %s 架构的 Agent 程序", archKey)
+	}
+
+	taskID := "upd_" + time.Now().Format("20060102_150405") + "_" + store.RandomHex(3)
+	doneCh := make(chan struct{})
+	upd := &ActiveUpdate{
+		TaskID:       taskID,
+		NodeID:       nodeID,
+		NodeName:     node.Name,
+		Arch:         archKey,
+		TargetSHA256: meta.SHA256,
+		Phase:        "init",
+		ProgressPct:  5,
+		Message:      "已下发远程更新指令，等待节点响应...",
+		StartedAt:    time.Now().UTC().Format(time.RFC3339),
+		doneCh:       doneCh,
+	}
+	h.updating[nodeID] = upd
+	targetVer := h.serverVersion
+	h.mu.Unlock()
+
+	cmd := protocol.AgentUpdateCommand{
+		TargetVersion:  targetVer,
+		ExpectedSHA256: meta.SHA256,
+	}
+	frame, err := protocol.EncodeEnvelope(protocol.TypeAgentUpdate, taskID, time.Now().Unix(), cmd)
+	if err != nil {
+		h.clearActiveUpdate(nodeID, taskID)
+		return "", err
+	}
+	if !ac.Send(frame) {
+		h.clearActiveUpdate(nodeID, taskID)
+		return "", fmt.Errorf("节点通道阻塞，发送更新指令失败")
+	}
+
+	h.BroadcastUI("agent.update_progress", *upd)
+	go h.watchUpdateLifecycle(nodeID, taskID, doneCh)
+	return taskID, nil
+}
+
+func (h *Hub) handleUpdateProgress(nodeID, taskID string, p protocol.AgentUpdateProgress) {
+	h.mu.Lock()
+	u, ok := h.updating[nodeID]
+	if !ok || (taskID != "" && u.TaskID != taskID) {
+		h.mu.Unlock()
+		return
+	}
+	u.ackReceived = true
+	if p.Phase == "failed" {
+		delete(h.updating, nodeID)
+		close(u.doneCh)
+		nodeName := u.NodeName
+		h.mu.Unlock()
+		h.BroadcastUI("agent.update_failed", map[string]any{
+			"task_id":   u.TaskID,
+			"node_id":   nodeID,
+			"node_name": nodeName,
+			"error":     p.ErrorMsg,
+		})
+		return
+	}
+	u.Phase = p.Phase
+	u.ProgressPct = p.ProgressPct
+	if p.Message != "" {
+		u.Message = p.Message
+	}
+	snap := *u
+	h.mu.Unlock()
+
+	h.BroadcastUI("agent.update_progress", snap)
+}
+
+func (h *Hub) checkUpdateCompleted(nodeID, newVersion, newSHA string) {
+	newSHA = strings.ToLower(strings.TrimSpace(newSHA))
+	if newSHA == "" {
+		return
+	}
+	h.mu.Lock()
+	u, ok := h.updating[nodeID]
+	if !ok || u.TargetSHA256 != newSHA {
+		h.mu.Unlock()
+		return
+	}
+	delete(h.updating, nodeID)
+	close(u.doneCh)
+	nodeName := u.NodeName
+	taskID := u.TaskID
+	h.mu.Unlock()
+
+	h.BroadcastUI("agent.update_done", map[string]any{
+		"task_id":       taskID,
+		"node_id":       nodeID,
+		"node_name":     nodeName,
+		"agent_version": newVersion,
+		"agent_sha256":  newSHA,
+	})
+}
+
+func (h *Hub) clearActiveUpdate(nodeID, taskID string) {
+	h.mu.Lock()
+	if u, ok := h.updating[nodeID]; ok && u.TaskID == taskID {
+		delete(h.updating, nodeID)
+		close(u.doneCh)
+	}
+	h.mu.Unlock()
+}
+
+func (h *Hub) watchUpdateLifecycle(nodeID, taskID string, doneCh chan struct{}) {
+	// 1. Wait up to 15s for initial agent progress response (detects pre-OTA older binaries)
+	ackTimer := time.NewTimer(15 * time.Second)
+	defer ackTimer.Stop()
+	select {
+	case <-doneCh:
+		return
+	case <-ackTimer.C:
+		h.mu.Lock()
+		u, ok := h.updating[nodeID]
+		noAck := ok && u.TaskID == taskID && !u.ackReceived
+		var nodeName string
+		if noAck {
+			nodeName = u.NodeName
+			delete(h.updating, nodeID)
+			close(u.doneCh)
+		}
+		h.mu.Unlock()
+		if noAck {
+			h.BroadcastUI("agent.update_failed", map[string]any{
+				"task_id":   taskID,
+				"node_id":   nodeID,
+				"node_name": nodeName,
+				"error":     "该节点当前为旧版 Agent，暂不支持远程自更新；请在终端先手动升级一次二进制",
+			})
+			return
+		}
+	}
+
+	// 2. Overall 120s timeout waiting for hot-restart reconnect with new SHA
+	totalTimer := time.NewTimer(120 * time.Second)
+	defer totalTimer.Stop()
+	select {
+	case <-doneCh:
+		return
+	case <-totalTimer.C:
+		h.mu.Lock()
+		u, ok := h.updating[nodeID]
+		timedOut := ok && u.TaskID == taskID
+		var nodeName string
+		if timedOut {
+			nodeName = u.NodeName
+			delete(h.updating, nodeID)
+			close(u.doneCh)
+		}
+		h.mu.Unlock()
+		if timedOut {
+			h.BroadcastUI("agent.update_failed", map[string]any{
+				"task_id":   taskID,
+				"node_id":   nodeID,
+				"node_name": nodeName,
+				"error":     "等待节点更新后重连超时，请检查节点日志",
+			})
+		}
+	}
 }
 
 // SubscribeSSE registers a browser SSE listener channel.

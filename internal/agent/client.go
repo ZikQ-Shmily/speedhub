@@ -169,7 +169,9 @@ func Enroll(configPath, serverURL, token, name, groupName string) error {
 		OSInfo:          ReadOSInfo(),
 		Model:           ReadModel(),
 		Arch:            ReadArch(),
+		GoArch:          SelfGoArch(),
 		AgentVersion:    AgentVersion,
+		AgentSHA256:     SelfSHA256(),
 		HasOokla:        hasOokla,
 		WanIP:           wanIP,
 		DirectIP:        directIP,
@@ -351,6 +353,14 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 			}
 			go c.executeSpeedtest(ctx, env.TaskID, cmd)
 
+		case protocol.TypeAgentUpdate:
+			var cmd protocol.AgentUpdateCommand
+			if err := json.Unmarshal(env.Data, &cmd); err != nil {
+				log.Printf("[agent] invalid update command: %v", err)
+				continue
+			}
+			go c.executeSelfUpdate(ctx, env.TaskID, cmd)
+
 		case protocol.TypeAck:
 			if env.TaskID != "" {
 				c.removeQueuedResult(env.TaskID)
@@ -416,7 +426,9 @@ func (c *Client) sendHeartbeat() error {
 		OSInfo:       ReadOSInfo(),
 		Model:        ReadModel(),
 		Arch:         ReadArch(),
+		GoArch:       SelfGoArch(),
 		AgentVersion: AgentVersion,
+		AgentSHA256:  SelfSHA256(),
 		HasOokla:     hasOokla,
 		WanIP:        wanIP,
 		DirectIP:     c.getCachedDirectIP(),
@@ -458,6 +470,44 @@ func (c *Client) executeSpeedtest(ctx context.Context, taskID string, cmd protoc
 		}
 	}
 	go c.refreshDirectIP(ctx, false)
+}
+
+func (c *Client) executeSelfUpdate(ctx context.Context, taskID string, cmd protocol.AgentUpdateCommand) {
+	c.testMu.Lock()
+	if c.testing {
+		c.testMu.Unlock()
+		_ = c.sendEnvelope(protocol.TypeAgentUpdateProgress, taskID, protocol.AgentUpdateProgress{
+			Phase:    "failed",
+			ErrorMsg: "节点正在执行测速或更新任务，请稍后再试",
+		})
+		return
+	}
+	c.testing = true
+	c.testMu.Unlock()
+
+	defer func() {
+		c.testMu.Lock()
+		c.testing = false
+		c.testMu.Unlock()
+	}()
+
+	err := PerformSelfUpdate(ctx, cmd, c.httpBase, func(p protocol.AgentUpdateProgress) {
+		_ = c.sendEnvelope(protocol.TypeAgentUpdateProgress, taskID, p)
+	}, func() {
+		time.Sleep(250 * time.Millisecond)
+		c.writeMu.Lock()
+		if c.conn != nil {
+			_ = c.conn.Close()
+		}
+		c.writeMu.Unlock()
+	})
+	if err != nil {
+		log.Printf("[agent] OTA self-update failed: %v", err)
+		_ = c.sendEnvelope(protocol.TypeAgentUpdateProgress, taskID, protocol.AgentUpdateProgress{
+			Phase:    "failed",
+			ErrorMsg: err.Error(),
+		})
+	}
 }
 
 func (c *Client) saveQueuedResult(res protocol.SpeedtestResult) {

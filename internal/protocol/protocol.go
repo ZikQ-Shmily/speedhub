@@ -7,13 +7,15 @@ import (
 	"strings"
 )
 
-// WebSocket message types between Server and OpenWrt Agent.
+// WebSocket message types between Server and OpenWrt/Linux Agent.
 const (
-	TypeHeartbeat         = "evt.heartbeat"
-	TypeSpeedtestStart    = "cmd.speedtest.start"
-	TypeSpeedtestProgress = "evt.speedtest.progress"
-	TypeSpeedtestResult   = "evt.speedtest.result"
-	TypeAck               = "evt.ack"
+	TypeHeartbeat           = "evt.heartbeat"
+	TypeSpeedtestStart      = "cmd.speedtest.start"
+	TypeSpeedtestProgress   = "evt.speedtest.progress"
+	TypeSpeedtestResult     = "evt.speedtest.result"
+	TypeAgentUpdate         = "cmd.agent.update"
+	TypeAgentUpdateProgress = "evt.agent.update_progress"
+	TypeAck                 = "evt.ack"
 )
 
 // Supported speedtest engines.
@@ -55,7 +57,9 @@ type RegisterRequest struct {
 	OSInfo          string         `json:"os_info"` // e.g. "OpenWrt 24.10.4" or "Ubuntu 24.04 LTS"
 	Model           string         `json:"model"`
 	Arch            string         `json:"arch"`
+	GoArch          string         `json:"goarch,omitempty"`
 	AgentVersion    string         `json:"agent_version"`
+	AgentSHA256     string         `json:"agent_sha256,omitempty"`
 	HasOokla        bool           `json:"has_ookla"`
 	WanIP           string         `json:"wan_ip"`
 	DirectIP        string         `json:"direct_ip,omitempty"`
@@ -77,7 +81,9 @@ type HeartbeatPayload struct {
 	OSInfo       string         `json:"os_info,omitempty"`
 	Model        string         `json:"model,omitempty"`
 	Arch         string         `json:"arch,omitempty"`
+	GoArch       string         `json:"goarch,omitempty"`
 	AgentVersion string         `json:"agent_version,omitempty"`
+	AgentSHA256  string         `json:"agent_sha256,omitempty"`
 	HasOokla     bool           `json:"has_ookla"`
 	WanIP        string         `json:"wan_ip,omitempty"`
 	DirectIP     string         `json:"direct_ip,omitempty"`
@@ -128,6 +134,20 @@ type SpeedtestResult struct {
 	TestedAt       string  `json:"tested_at"`
 }
 
+// AgentUpdateCommand instructs an agent to safely download and replace itself from its trusted server.
+type AgentUpdateCommand struct {
+	TargetVersion  string `json:"target_version,omitempty"`
+	ExpectedSHA256 string `json:"expected_sha256"`
+}
+
+// AgentUpdateProgress streams remote OTA update progress from Agent -> Server.
+type AgentUpdateProgress struct {
+	Phase       string  `json:"phase"` // "downloading" | "verifying" | "replacing" | "restarting" | "failed"
+	ProgressPct float64 `json:"progress_pct"`
+	Message     string  `json:"message,omitempty"`
+	ErrorMsg    string  `json:"error_msg,omitempty"`
+}
+
 // UIEvent is pushed from Server -> Web UI over Server-Sent Events (SSE).
 type UIEvent struct {
 	Event string `json:"event"`
@@ -137,7 +157,17 @@ type UIEvent struct {
 var (
 	reInterfaceName = regexp.MustCompile(`^[a-zA-Z0-9._:-]{1,32}$`)
 	reServerID      = regexp.MustCompile(`^[0-9]{1,12}$`)
+	reSHA256Hex     = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
+
+// Validate enforces a strict 64-char lowercase hex SHA-256 checksum on OTA update commands.
+func (c *AgentUpdateCommand) Validate() error {
+	c.ExpectedSHA256 = strings.ToLower(strings.TrimSpace(c.ExpectedSHA256))
+	if !reSHA256Hex.MatchString(c.ExpectedSHA256) {
+		return fmt.Errorf("invalid expected_sha256")
+	}
+	return nil
+}
 
 // Validate enforces strict anti-RCE allowlists on speedtest command parameters.
 func (c *SpeedtestCommand) Validate() error {

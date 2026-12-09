@@ -17,7 +17,7 @@ RUN go mod tidy && go mod download
 
 # 1. Build Management Server binary for target Docker platform (amd64 / arm64)
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
-    go build -trimpath -ldflags="-s -w" -o /out/speedhub ./cmd/server
+    go build -trimpath -ldflags="-s -w -X openwrt-speedhub/internal/server.ServerVersion=${VERSION}" -o /out/speedhub ./cmd/server
 
 # 2. Cross-compile universal Linux / OpenWrt Agents bundled inside the image so nodes download directly from VPS
 RUN mkdir -p /out/agents && \

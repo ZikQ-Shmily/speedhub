@@ -8,6 +8,8 @@
     stats: { total_nodes: 0, online_nodes: 0, avg_download: 0, avg_upload: 0, avg_ping: 0, total_results: 0 },
     nodes: [],
     activeTasks: [],
+    activeUpdates: [],
+    serverVersion: '',
     results: [],
     enrollmentToken: null,
     publicUrl: window.location.origin,
@@ -247,6 +249,8 @@
       state.stats = data.stats || state.stats;
       state.nodes = data.nodes || [];
       state.activeTasks = data.active_tasks || [];
+      state.activeUpdates = data.active_updates || [];
+      state.serverVersion = data.server_version || '';
       state.results = data.results || [];
       state.enrollmentToken = data.enrollment_token || null;
       if (data.public_url) state.publicUrl = data.public_url;
@@ -287,6 +291,7 @@
   function handleSSEEvent(event, data) {
     if (event === 'init') {
       state.activeTasks = (data && data.active_tasks) || [];
+      state.activeUpdates = (data && data.active_updates) || [];
       renderLiveRunner();
       return;
     }
@@ -333,6 +338,9 @@
         node.status = 'online';
         if (data.os_type) node.os_type = data.os_type;
         if (data.os_info) node.os_info = data.os_info;
+        if (data.agent_version) node.agent_version = data.agent_version;
+        if (data.agent_sha256) node.agent_sha256 = data.agent_sha256;
+        if (typeof data.update_available === 'boolean') node.update_available = data.update_available;
         node.cpu_pct = data.cpu_pct;
         node.mem_pct = data.mem_pct;
         node.uptime_sec = data.uptime_sec;
@@ -365,6 +373,27 @@
       state.activeTasks = state.activeTasks.filter(t => t.node_id !== data.node_id);
       toast(data.error || '测速任务异常终止', 'err');
       loadOverview();
+      return;
+    }
+    if (event === 'agent.update_progress') {
+      const idx = state.activeUpdates.findIndex(u => u.node_id === data.node_id);
+      if (idx >= 0) state.activeUpdates[idx] = data;
+      else state.activeUpdates.push(data);
+      renderLiveRunner();
+      if (state.activeTab === 'nodes') updateNodesTableBody();
+      return;
+    }
+    if (event === 'agent.update_done') {
+      state.activeUpdates = state.activeUpdates.filter(u => u.node_id !== data.node_id);
+      toast(`${data.node_name || data.node_id} Agent 已更新至最新版本并重连上线`, 'ok');
+      loadOverview();
+      return;
+    }
+    if (event === 'agent.update_failed') {
+      state.activeUpdates = state.activeUpdates.filter(u => u.node_id !== data.node_id);
+      toast(`${data.node_name || data.node_id} 更新失败：${data.error || '未知错误'}`, 'err');
+      renderLiveRunner();
+      renderMain();
     }
   }
 
@@ -393,6 +422,27 @@
   // ========================
   function isNodeTesting(nodeId) {
     return state.activeTasks.some(t => t.node_id === nodeId);
+  }
+
+  function getNodeUpdate(nodeId) {
+    return state.activeUpdates.find(u => u.node_id === nodeId) || null;
+  }
+
+  function versionTagHtml(node) {
+    const upd = getNodeUpdate(node.id);
+    if (upd) {
+      return `<span class="tag-primary mono">更新中 ${Math.round(upd.progress_pct || 0)}%</span>`;
+    }
+    if (!node.latest_sha256) {
+      return '';
+    }
+    if (!node.update_available) {
+      return '<span class="tag-ok mono">latest</span>';
+    }
+    if (node.status === 'online') {
+      return `<button type="button" class="tag-update" data-update-node="${esc(node.id)}" title="点击远程更新该节点 Agent">↑ 可更新</button>`;
+    }
+    return '<span class="tag">待更新</span>';
   }
 
   function osBadgeHtml(node) {
@@ -439,49 +489,85 @@
 
   function renderLiveRunner() {
     const container = document.getElementById('live-runner');
-    if (state.activeTasks.length === 0) {
+    if (state.activeTasks.length === 0 && state.activeUpdates.length === 0) {
       container.classList.add('hidden');
       container.innerHTML = '';
       return;
     }
     container.classList.remove('hidden');
-    container.innerHTML = `
-      <div class="live-box">
-        <div class="sidebar-card-row">
-          <div class="status-inline" style="color:var(--primary)">
-            <span class="dot pulse"></span>
-            <span>正在执行测速指令（${state.activeTasks.length} 台节点进行中）</span>
+    let html = '';
+
+    if (state.activeUpdates.length > 0) {
+      html += `
+        <div class="live-box" style="margin-bottom:${state.activeTasks.length > 0 ? '12px' : '0'}">
+          <div class="sidebar-card-row">
+            <div class="status-inline" style="color:var(--primary)">
+              <span class="dot pulse"></span>
+              <span>正在远程更新 Agent（${state.activeUpdates.length} 台进行中）</span>
+            </div>
+            <span class="muted mono" style="font-size:12px">SHA-256 校验 · 热替换重连</span>
           </div>
-          <span class="muted mono" style="font-size:12px">WSS 实时进度流</span>
-        </div>
-        <div class="live-grid">
-          ${state.activeTasks.map(t => {
-            const readout = t.phase === 'download'
-              ? `↓ ${fmtNum(t.current_mbps)} Mbps`
-              : t.phase === 'upload'
-                ? `↑ ${fmtNum(t.current_mbps)} Mbps`
-                : t.ping_ms > 0
-                  ? `${fmtNum(t.ping_ms)} ms`
-                  : phaseLabel(t.phase);
-            return `
+          <div class="live-grid">
+            ${state.activeUpdates.map(u => `
               <div class="live-item">
                 <div class="sidebar-card-row">
-                  <strong>${esc(t.node_name)} <span class="muted" style="font-weight:400">(${engineName(t.engine)}${t.interface ? ' · ' + esc(t.interface) : ''})</span></strong>
-                  <span class="mono" style="color:var(--primary);font-weight:700">${esc(readout)}</span>
+                  <strong>${esc(u.node_name)} <span class="muted mono" style="font-weight:400">(${esc(u.arch || '')})</span></strong>
+                  <span class="mono" style="color:var(--primary);font-weight:700">${Math.round(u.progress_pct || 0)}%</span>
                 </div>
                 <div class="progress-track">
-                  <div class="progress-fill" style="width:${Math.min(100, Math.max(3, Number(t.progress_pct || 0)))}%"></div>
+                  <div class="progress-fill" style="width:${Math.min(100, Math.max(5, Number(u.progress_pct || 0)))}%"></div>
                 </div>
                 <div class="sidebar-card-row muted">
-                  <span>${esc(t.message || phaseLabel(t.phase))}</span>
-                  <span class="mono">${Math.round(t.progress_pct || 0)}%</span>
+                  <span>${esc(u.message || u.phase || '更新中...')}</span>
                 </div>
               </div>
-            `;
-          }).join('')}
+            `).join('')}
+          </div>
         </div>
-      </div>
-    `;
+      `;
+    }
+
+    if (state.activeTasks.length > 0) {
+      html += `
+        <div class="live-box">
+          <div class="sidebar-card-row">
+            <div class="status-inline" style="color:var(--primary)">
+              <span class="dot pulse"></span>
+              <span>正在执行测速指令（${state.activeTasks.length} 台节点进行中）</span>
+            </div>
+            <span class="muted mono" style="font-size:12px">WSS 实时进度流</span>
+          </div>
+          <div class="live-grid">
+            ${state.activeTasks.map(t => {
+              const readout = t.phase === 'download'
+                ? `↓ ${fmtNum(t.current_mbps)} Mbps`
+                : t.phase === 'upload'
+                  ? `↑ ${fmtNum(t.current_mbps)} Mbps`
+                  : t.ping_ms > 0
+                    ? `${fmtNum(t.ping_ms)} ms`
+                    : phaseLabel(t.phase);
+              return `
+                <div class="live-item">
+                  <div class="sidebar-card-row">
+                    <strong>${esc(t.node_name)} <span class="muted" style="font-weight:400">(${engineName(t.engine)}${t.interface ? ' · ' + esc(t.interface) : ''})</span></strong>
+                    <span class="mono" style="color:var(--primary);font-weight:700">${esc(readout)}</span>
+                  </div>
+                  <div class="progress-track">
+                    <div class="progress-fill" style="width:${Math.min(100, Math.max(3, Number(t.progress_pct || 0)))}%"></div>
+                  </div>
+                  <div class="sidebar-card-row muted">
+                    <span>${esc(t.message || phaseLabel(t.phase))}</span>
+                    <span class="mono">${Math.round(t.progress_pct || 0)}%</span>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    container.innerHTML = html;
   }
 
   function buildTrendChartHtml() {
@@ -583,6 +669,7 @@
                     <button type="button" class="link-btn" style="color:var(--fg);font-size:14px;font-weight:700" data-detail-node="${esc(n.id)}">${esc(n.name)}</button>
                     ${osBadgeHtml(n)}
                     <span class="tag">${esc(n.group_name || '默认分组')}</span>
+                    ${versionTagHtml(n)}
                   </div>
                   <div class="muted" style="font-size:12px;margin-top:3px">${esc(cleanOSLabel(n.os_info, n.os_type))} · <span class="mono">${esc(n.arch || '-')}</span></div>
                 </div>
@@ -742,6 +829,7 @@
               <button type="button" class="link-btn" style="color:var(--fg);font-weight:700;font-size:13px" data-detail-node="${esc(n.id)}">${esc(n.name)}</button>
               ${osBadgeHtml(n)}
               <span class="tag">${esc(n.group_name || '默认分组')}</span>
+              ${versionTagHtml(n)}
             </div>
             <div class="muted" style="margin-top:3px">${esc(cleanOSLabel(n.os_info, n.os_type))} · <span class="mono">${esc(n.arch || '-')}</span></div>
           </td>
@@ -779,16 +867,29 @@
     if (tb) tb.innerHTML = buildNodesRowsHtml();
     const selEl = document.getElementById('nodes-selected-count');
     const batchBtn = document.getElementById('btn-batch-selected');
+    const batchUpdBtn = document.getElementById('btn-batch-update');
     const cnt = [...state.selectedNodeIds].filter(id => state.nodes.some(n => n.id === id && n.status === 'online')).length;
     if (selEl) selEl.textContent = String(cnt);
     if (batchBtn) batchBtn.disabled = cnt === 0;
+    if (batchUpdBtn) batchUpdBtn.disabled = cnt === 0;
   }
 
   function renderNodes() {
     const groups = ['all', ...new Set(state.nodes.map(n => n.group_name || '默认分组'))];
     const selCount = [...state.selectedNodeIds].filter(id => state.nodes.some(n => n.id === id && n.status === 'online')).length;
+    const outdatedOnline = state.nodes.filter(n => n.status === 'online' && n.update_available && !getNodeUpdate(n.id));
 
     return `
+      ${outdatedOnline.length > 0 ? `
+        <section class="update-banner">
+          <div style="font-size:12px">
+            <div style="font-size:13px;font-weight:700">检测到 ${outdatedOnline.length} 台在线节点有新版 Agent 可更新</div>
+            <div class="muted" style="margin-top:2px">点击单个节点旁的「↑ 可更新」标签，或一键全部远程热更新（保留配置与历史）</div>
+          </div>
+          <button type="button" class="btn btn-primary" data-update-all-outdated>一键更新全部 (${outdatedOnline.length} 台)</button>
+        </section>
+      ` : ''}
+
       <section id="carrier-cards-wrap" class="carrier-cards-grid">
         ${buildCarrierCardsHtml()}
       </section>
@@ -811,8 +912,9 @@
             </div>
             ${state.nodeISPFilter !== 'all' ? '<button type="button" class="btn btn-sm btn-ghost" data-isp-filter="all">清除运营商筛选</button>' : ''}
           </div>
-          <div style="display:flex;align-items:center;gap:10px;font-size:12px">
+          <div style="display:flex;align-items:center;gap:8px;font-size:12px;flex-wrap:wrap">
             <span class="muted">已选 <strong id="nodes-selected-count" style="color:var(--fg)">${selCount}</strong> 台在线节点</span>
+            <button id="btn-batch-update" type="button" class="btn btn-secondary" ${selCount === 0 ? 'disabled' : ''}>批量更新 Agent</button>
             <button id="btn-batch-selected" type="button" class="btn btn-primary" ${selCount === 0 ? 'disabled' : ''}>批量发起测速</button>
           </div>
         </div>
@@ -1081,6 +1183,31 @@ rm -f /etc/init.d/speedhub-agent /usr/bin/speedhub-agent /etc/config/speedhub-ag
     }
   }
 
+  async function dispatchAgentUpdate(nodeIDs, allOutdated) {
+    try {
+      const resp = await api('/api/v1/agents/update', {
+        method: 'POST',
+        body: JSON.stringify({
+          node_ids: nodeIDs || [],
+          all_outdated: Boolean(allOutdated)
+        })
+      });
+      const outcomes = resp.outcomes || [];
+      const started = outcomes.filter(o => o.status === 'started').length;
+      const skipped = outcomes.filter(o => o.status === 'skipped');
+      if (started > 0) {
+        toast(`已向 ${started} 台节点下发 Agent 远程更新指令`, 'ok');
+      } else if (skipped.length === 0) {
+        toast('没有需要更新的在线节点', 'ok');
+      }
+      if (skipped.length > 0) {
+        toast(`跳过 ${skipped.length} 台节点：${skipped[0].message}`, 'warn');
+      }
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  }
+
   function openNodeDetailModal(nodeId) {
     const n = state.nodes.find(x => x.id === nodeId);
     if (!n) return;
@@ -1097,9 +1224,16 @@ rm -f /etc/init.d/speedhub-agent /usr/bin/speedhub-agent /etc/config/speedhub-ag
           <div class="muted mono" style="font-size:12px;margin-top:3px">${esc(n.arch || '-')} · 运行 ${fmtUptime(n.uptime_sec)}</div>
         </div>
         <div class="card" style="padding:12px">
-          <div class="muted" style="font-size:12px">连接与引擎状态</div>
-          <div style="margin-top:4px;display:flex;gap:6px;align-items:center">${statusBadgeHtml(n)} <span class="tag mono">${n.has_ookla ? 'Ookla CLI' : '未装 Ookla'}</span></div>
-          <div class="muted" style="font-size:12px;margin-top:4px">出口更新：${n.egress_updated_at ? fmtTime(n.egress_updated_at) : '上线自动探测'}</div>
+          <div class="muted" style="font-size:12px">连接与 Agent 版本</div>
+          <div style="margin-top:4px;display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+            ${statusBadgeHtml(n)}
+            <span class="tag mono">${n.has_ookla ? 'Ookla CLI' : '未装 Ookla'}</span>
+            ${n.latest_sha256 ? (n.update_available ? '<span class="tag-warn">有可用更新</span>' : '<span class="tag-ok mono">latest</span>') : ''}
+          </div>
+          <div style="margin-top:6px;display:flex;align-items:center;justify-content:space-between;gap:8px">
+            <span class="muted mono" style="font-size:12px">${esc(n.agent_version || '-')}${n.agent_sha256 ? ' · ' + esc(n.agent_sha256.slice(0, 7)) : ''}</span>
+            ${n.status === 'online' && n.latest_sha256 ? `<button type="button" class="link-btn" id="btn-modal-update-agent">${n.update_available ? '立即远程更新' : '重新下发更新'}</button>` : ''}
+          </div>
         </div>
       </div>
 
@@ -1171,6 +1305,14 @@ rm -f /etc/init.d/speedhub-agent /usr/bin/speedhub-agent /etc/config/speedhub-ag
     body.querySelectorAll('[data-modal-copy]').forEach(btn => {
       btn.addEventListener('click', () => copyText(btn.getAttribute('data-modal-copy'), '出口 IP 已复制'));
     });
+
+    const modalUpdBtn = document.getElementById('btn-modal-update-agent');
+    if (modalUpdBtn) {
+      modalUpdBtn.addEventListener('click', () => {
+        document.getElementById('detail-modal').classList.add('hidden');
+        dispatchAgentUpdate([n.id], false);
+      });
+    }
 
     body.querySelectorAll('[data-iface-test]').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -1281,6 +1423,23 @@ rm -f /etc/init.d/speedhub-agent /usr/bin/speedhub-agent /etc/config/speedhub-ag
       const detailBtn = e.target.closest('[data-detail-node]');
       if (detailBtn) {
         openNodeDetailModal(detailBtn.getAttribute('data-detail-node'));
+        return;
+      }
+
+      const updNodeBtn = e.target.closest('[data-update-node]');
+      if (updNodeBtn) {
+        dispatchAgentUpdate([updNodeBtn.getAttribute('data-update-node')], false);
+        return;
+      }
+
+      if (e.target.closest('[data-update-all-outdated]')) {
+        dispatchAgentUpdate([], true);
+        return;
+      }
+
+      const batchUpdBtn = e.target.closest('#btn-batch-update');
+      if (batchUpdBtn && !batchUpdBtn.disabled) {
+        dispatchAgentUpdate([...state.selectedNodeIds], false);
         return;
       }
 

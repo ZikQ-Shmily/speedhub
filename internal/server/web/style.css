@@ -186,7 +186,12 @@ input:focus, select:focus { border-color: var(--primary); }
 .pill-primary { background: color-mix(in srgb, var(--primary) 12%, transparent); color: var(--primary); border: 1px solid color-mix(in srgb, var(--primary) 30%, transparent); }
 .pill-muted { background: var(--content); color: var(--muted); border: 1px solid var(--border); }
 .tag { display: inline-block; padding: 1px 6px; border-radius: 5px; font-size: 12px; background: var(--content); border: 1px solid var(--border); color: var(--muted); }
+.tag-ok { display: inline-block; padding: 1px 6px; border-radius: 5px; font-size: 12px; font-weight: 600; background: color-mix(in srgb, var(--success) 11%, transparent); color: var(--success); border: 1px solid color-mix(in srgb, var(--success) 28%, transparent); }
+.tag-primary { display: inline-block; padding: 1px 6px; border-radius: 5px; font-size: 12px; font-weight: 600; background: color-mix(in srgb, var(--primary) 12%, transparent); color: var(--primary); border: 1px solid color-mix(in srgb, var(--primary) 30%, transparent); }
 .tag-warn { display: inline-block; padding: 1px 6px; border-radius: 5px; font-size: 12px; font-weight: 600; background: color-mix(in srgb, var(--warning) 12%, transparent); color: var(--warning); border: 1px solid color-mix(in srgb, var(--warning) 30%, transparent); }
+.tag-update { display: inline-flex; align-items: center; gap: 3px; padding: 1px 7px; border-radius: 5px; font-size: 12px; font-weight: 600; cursor: pointer; background: color-mix(in srgb, var(--warning) 14%, transparent); color: var(--warning); border: 1px solid color-mix(in srgb, var(--warning) 35%, transparent); transition: background 0.15s; }
+.tag-update:hover { background: color-mix(in srgb, var(--warning) 24%, transparent); }
+.update-banner { background: color-mix(in srgb, var(--primary) 7%, var(--card)); border: 1px solid color-mix(in srgb, var(--primary) 30%, var(--border)); border-radius: 12px; padding: 13px 16px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
 
 .status-inline { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
 .status-inline.ok { color: var(--success); }

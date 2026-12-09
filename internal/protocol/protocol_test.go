@@ -29,3 +29,19 @@ func TestSpeedtestCommandValidate(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentUpdateCommandValidate(t *testing.T) {
+	valid := AgentUpdateCommand{
+		TargetVersion:  "main-ab7c055",
+		ExpectedSHA256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+	}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("expected valid sha256 to pass: %v", err)
+	}
+	for _, bad := range []string{"", "not-hex", "1234", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b85;rm"} {
+		cmd := AgentUpdateCommand{ExpectedSHA256: bad}
+		if err := cmd.Validate(); err == nil {
+			t.Fatalf("expected invalid sha256 %q to fail", bad)
+		}
+	}
+}

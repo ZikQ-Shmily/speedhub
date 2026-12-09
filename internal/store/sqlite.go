@@ -50,7 +50,11 @@ type Node struct {
 	OSInfo          string                  `json:"os_info"`
 	Model           string                  `json:"model"`
 	Arch            string                  `json:"arch"`
+	GoArch          string                  `json:"goarch"`
 	AgentVersion    string                  `json:"agent_version"`
+	AgentSHA256     string                  `json:"agent_sha256"`
+	UpdateAvailable bool                    `json:"update_available"`
+	LatestSHA256    string                  `json:"latest_sha256,omitempty"`
 	HasOokla        bool                    `json:"has_ookla"`
 	WanIP           string                  `json:"wan_ip"`
 	ISP             string                  `json:"isp"`
@@ -256,7 +260,7 @@ CREATE INDEX IF NOT EXISTS idx_results_time ON speedtest_results(tested_at DESC)
 		return err
 	}
 	// Safe idempotent column additions for existing VPS databases
-	egressCols := []string{
+	extraCols := []string{
 		"public_ip",
 		"public_region",
 		"public_isp",
@@ -266,6 +270,8 @@ CREATE INDEX IF NOT EXISTS idx_results_time ON speedtest_results(tested_at DESC)
 		"proxy_isp",
 		"proxy_isp_code",
 		"egress_updated_at",
+		"agent_sha256",
+		"goarch",
 	}
 	existing := make(map[string]bool)
 	rows, err := s.db.Query(`PRAGMA table_info(nodes)`)
@@ -284,7 +290,7 @@ CREATE INDEX IF NOT EXISTS idx_results_time ON speedtest_results(tested_at DESC)
 	}
 	_ = rows.Close()
 
-	for _, col := range egressCols {
+	for _, col := range extraCols {
 		if !existing[col] {
 			if _, err := s.db.Exec(`ALTER TABLE nodes ADD COLUMN ` + col + ` TEXT NOT NULL DEFAULT ''`); err != nil {
 				return err
@@ -404,11 +410,11 @@ func (s *Store) RegisterNode(req protocol.RegisterRequest, defaultGroup string) 
 
 	_, err := s.db.Exec(`
 		INSERT INTO nodes (
-			id, name, group_name, secret_hash, status, os_type, os_info, model, arch,
-			agent_ver, has_ookla, wan_ip, isp, interfaces_json, last_seen_at, created_at
-		) VALUES (?, ?, ?, ?, 'offline', ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?)
-	`, nodeID, name, groupName, secretHash, osType, req.OSInfo, req.Model, req.Arch,
-		req.AgentVersion, hasOokla, req.WanIP, string(ifJSON), now, now)
+			id, name, group_name, secret_hash, status, os_type, os_info, model, arch, goarch,
+			agent_ver, agent_sha256, has_ookla, wan_ip, isp, interfaces_json, last_seen_at, created_at
+		) VALUES (?, ?, ?, ?, 'offline', ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?)
+	`, nodeID, name, groupName, secretHash, osType, req.OSInfo, req.Model, req.Arch, req.GoArch,
+		req.AgentVersion, req.AgentSHA256, hasOokla, req.WanIP, string(ifJSON), now, now)
 	if err != nil {
 		return "", "", err
 	}
@@ -509,7 +515,9 @@ func (s *Store) UpdateNodeHeartbeat(nodeID string, hb protocol.HeartbeatPayload)
 			os_info = CASE WHEN ? != '' THEN ? ELSE os_info END,
 			model = CASE WHEN ? != '' THEN ? ELSE model END,
 			arch = CASE WHEN ? != '' THEN ? ELSE arch END,
+			goarch = CASE WHEN ? != '' THEN ? ELSE goarch END,
 			agent_ver = CASE WHEN ? != '' THEN ? ELSE agent_ver END,
+			agent_sha256 = CASE WHEN ? != '' THEN ? ELSE agent_sha256 END,
 			wan_ip = CASE WHEN ? != '' THEN ? ELSE wan_ip END,
 			interfaces_json = CASE WHEN ? != '' THEN ? ELSE interfaces_json END,
 			last_seen_at = ?
@@ -520,7 +528,9 @@ func (s *Store) UpdateNodeHeartbeat(nodeID string, hb protocol.HeartbeatPayload)
 		hb.OSInfo, hb.OSInfo,
 		hb.Model, hb.Model,
 		hb.Arch, hb.Arch,
+		hb.GoArch, hb.GoArch,
 		hb.AgentVersion, hb.AgentVersion,
+		hb.AgentSHA256, hb.AgentSHA256,
 		hb.WanIP, hb.WanIP,
 		ifJSON, ifJSON,
 		now, nodeID,
@@ -568,13 +578,13 @@ func (s *Store) GetNode(nodeID string) (*Node, error) {
 	var ifJSON string
 	var hasOokla int
 	err := s.db.QueryRow(`
-		SELECT id, name, group_name, status, os_type, os_info, model, arch, agent_ver,
+		SELECT id, name, group_name, status, os_type, os_info, model, arch, goarch, agent_ver, agent_sha256,
 		       has_ookla, wan_ip, isp, public_ip, public_region, public_isp, public_isp_code,
 		       proxy_ip, proxy_region, proxy_isp, proxy_isp_code, egress_updated_at,
 		       interfaces_json, uptime_sec, cpu_pct, mem_pct, last_seen_at, created_at
 		FROM nodes WHERE id = ?
 	`, nodeID).Scan(
-		&n.ID, &n.Name, &n.GroupName, &n.Status, &n.OSType, &n.OSInfo, &n.Model, &n.Arch, &n.AgentVersion,
+		&n.ID, &n.Name, &n.GroupName, &n.Status, &n.OSType, &n.OSInfo, &n.Model, &n.Arch, &n.GoArch, &n.AgentVersion, &n.AgentSHA256,
 		&hasOokla, &n.WanIP, &n.ISP, &n.PublicIP, &n.PublicRegion, &n.PublicISP, &n.PublicISPCode,
 		&n.ProxyIP, &n.ProxyRegion, &n.ProxyISP, &n.ProxyISPCode, &n.EgressUpdatedAt,
 		&ifJSON, &n.UptimeSec, &n.CPUPct, &n.MemPct, &n.LastSeenAt, &n.CreatedAt,
@@ -593,7 +603,7 @@ func (s *Store) GetNode(nodeID string) (*Node, error) {
 // ListNodes returns all nodes enriched with latest speedtest result and recent chart points.
 func (s *Store) ListNodes() ([]Node, error) {
 	rows, err := s.db.Query(`
-		SELECT id, name, group_name, status, os_type, os_info, model, arch, agent_ver,
+		SELECT id, name, group_name, status, os_type, os_info, model, arch, goarch, agent_ver, agent_sha256,
 		       has_ookla, wan_ip, isp, public_ip, public_region, public_isp, public_isp_code,
 		       proxy_ip, proxy_region, proxy_isp, proxy_isp_code, egress_updated_at,
 		       interfaces_json, uptime_sec, cpu_pct, mem_pct, last_seen_at, created_at
@@ -611,7 +621,7 @@ func (s *Store) ListNodes() ([]Node, error) {
 		var ifJSON string
 		var hasOokla int
 		if err := rows.Scan(
-			&n.ID, &n.Name, &n.GroupName, &n.Status, &n.OSType, &n.OSInfo, &n.Model, &n.Arch, &n.AgentVersion,
+			&n.ID, &n.Name, &n.GroupName, &n.Status, &n.OSType, &n.OSInfo, &n.Model, &n.Arch, &n.GoArch, &n.AgentVersion, &n.AgentSHA256,
 			&hasOokla, &n.WanIP, &n.ISP, &n.PublicIP, &n.PublicRegion, &n.PublicISP, &n.PublicISPCode,
 			&n.ProxyIP, &n.ProxyRegion, &n.ProxyISP, &n.ProxyISPCode, &n.EgressUpdatedAt,
 			&ifJSON, &n.UptimeSec, &n.CPUPct, &n.MemPct, &n.LastSeenAt, &n.CreatedAt,
