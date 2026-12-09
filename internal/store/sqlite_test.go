@@ -40,6 +40,11 @@ func TestStoreLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
 	}
+	if n, err := st.GetNode(nodeID); err != nil {
+		t.Fatalf("GetNode failed: %v", err)
+	} else if n.Status != "offline" {
+		t.Fatalf("newly registered node should start offline before WSS connects, got status=%s", n.Status)
+	}
 
 	if _, err := st.AuthenticateNode(nodeID, secret); err != nil {
 		t.Fatalf("AuthenticateNode failed: %v", err)

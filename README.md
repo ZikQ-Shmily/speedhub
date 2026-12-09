@@ -66,7 +66,33 @@ docker compose --profile https up -d
 docker compose up -d
 ```
 
-在现有反向代理中转发至 `http://127.0.0.1:8080`，注意为 `/ws/agent` 开启 WebSocket 支持，并为 `/api/v1/events` 关闭代理缓冲（Nginx 配置 `proxy_buffering off;`）。
+在现有 Nginx 反向代理中为 `/ws/agent` 开启 WebSocket 升级头，为 `/api/v1/events` 关闭缓冲（避免 SSE 进度条卡顿）：
+
+```nginx
+location = /ws/agent {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+}
+
+location = /api/v1/events {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_buffering off;
+    proxy_cache off;
+    proxy_read_timeout 3600s;
+}
+```
 
 ---
 

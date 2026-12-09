@@ -345,7 +345,7 @@ func (s *Store) RegisterNode(req protocol.RegisterRequest, defaultGroup string) 
 		INSERT INTO nodes (
 			id, name, group_name, secret_hash, status, os_type, os_info, model, arch,
 			agent_ver, has_ookla, wan_ip, isp, interfaces_json, last_seen_at, created_at
-		) VALUES (?, ?, ?, ?, 'online', ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?)
+		) VALUES (?, ?, ?, ?, 'offline', ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?)
 	`, nodeID, name, groupName, secretHash, osType, req.OSInfo, req.Model, req.Arch,
 		req.AgentVersion, hasOokla, req.WanIP, string(ifJSON), now, now)
 	if err != nil {

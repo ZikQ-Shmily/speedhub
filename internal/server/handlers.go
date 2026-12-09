@@ -431,15 +431,18 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	onlineCount := 0
 	var sumDown, sumUp, sumPing float64
 	measuredCount := 0
-	for _, n := range nodes {
-		if n.Status == "online" {
+	for i := range nodes {
+		if s.hub.IsConnected(nodes[i].ID) {
+			nodes[i].Status = "online"
 			onlineCount++
-			if n.LatestResult != nil && n.LatestResult.Status == protocol.TaskSuccess {
-				sumDown += n.LatestResult.DownloadMbps
-				sumUp += n.LatestResult.UploadMbps
-				sumPing += n.LatestResult.PingMs
+			if nodes[i].LatestResult != nil && nodes[i].LatestResult.Status == protocol.TaskSuccess {
+				sumDown += nodes[i].LatestResult.DownloadMbps
+				sumUp += nodes[i].LatestResult.UploadMbps
+				sumPing += nodes[i].LatestResult.PingMs
 				measuredCount++
 			}
+		} else {
+			nodes[i].Status = "offline"
 		}
 	}
 
@@ -472,6 +475,13 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
+	}
+	for i := range nodes {
+		if s.hub.IsConnected(nodes[i].ID) {
+			nodes[i].Status = "online"
+		} else {
+			nodes[i].Status = "offline"
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"nodes": nodes})
 }

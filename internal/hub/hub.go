@@ -330,6 +330,14 @@ func (h *Hub) ConnectedCount() int {
 	return len(h.agents)
 }
 
+// IsConnected reports whether the given node currently has an active WebSocket session.
+func (h *Hub) IsConnected(nodeID string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	_, ok := h.agents[nodeID]
+	return ok
+}
+
 // DispatchBatch dispatches speedtest commands to one or more OpenWrt nodes.
 // strategy: "parallel" (default) or "staggered" (sequential one-by-one).
 func (h *Hub) DispatchBatch(nodeIDs []string, cmd protocol.SpeedtestCommand, strategy string) (string, []DispatchOutcome, error) {
