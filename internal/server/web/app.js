@@ -1,0 +1,1302 @@
+(function () {
+  'use strict';
+
+  const state = {
+    authenticated: false,
+    username: '',
+    activeTab: 'overview',
+    stats: { total_nodes: 0, online_nodes: 0, avg_download: 0, avg_upload: 0, avg_ping: 0, total_results: 0 },
+    nodes: [],
+    activeTasks: [],
+    results: [],
+    enrollmentToken: null,
+    publicUrl: window.location.origin,
+    chartMetric: 'download',
+    chartNodeFilter: 'all',
+    nodeSearch: '',
+    nodeGroupFilter: 'all',
+    nodeOSFilter: 'all',
+    resultNodeFilter: '',
+    selectedNodeIds: new Set(),
+    modalSelectedIds: new Set(),
+    deploy: {
+      nodeName: 'Linux-Node-01',
+      groupName: '默认分组',
+      withOokla: true,
+      useSudo: false
+    },
+    sse: null,
+    lastRawJson: ''
+  };
+
+  const navItems = [
+    { id: 'overview', label: '总览大盘', subtitle: '实时监控已接入的 Linux / OpenWrt 节点状态、发起测速并分析回传数据', icon: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>' },
+    { id: 'nodes', label: '节点管理', subtitle: '查看 Linux 主机与 OpenWrt 软路由硬件架构、系统版本与网卡，支持单台与批量测速', icon: '<rect x="2" y="4" width="20" height="6" rx="2"/><rect x="2" y="14" width="20" height="6" rx="2"/><line x1="6" y1="7" x2="6.01" y2="7"/><line x1="6" y1="17" x2="6.01" y2="17"/>' },
+    { id: 'results', label: '测速记录', subtitle: '查看所有节点回传的历史测速结果及原始 Ookla JSON 报文', icon: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="14" y2="17"/>' },
+    { id: 'deploy', label: '节点接入', subtitle: '一键生成通用接入脚本（自动适配 Linux systemd/OpenRC 与 OpenWrt procd，并安装 Ookla CLI）', icon: '<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>' }
+  ];
+
+  const chartColors = ['var(--chart-1)', 'var(--chart-2)', 'var(--chart-3)', 'var(--chart-4)', 'var(--chart-5)', 'var(--chart-6)'];
+
+  // ========================
+  // Helpers
+  // ========================
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function fmtNum(v, digits) {
+    const n = Number(v || 0);
+    return isFinite(n) ? n.toFixed(digits == null ? 1 : digits) : '0.0';
+  }
+
+  function fmtTime(iso) {
+    if (!iso) return '-';
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return iso;
+    const pad = x => String(x).padStart(2, '0');
+    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
+
+  function fmtShortTime(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    const pad = x => String(x).padStart(2, '0');
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function fmtUptime(sec) {
+    if (!sec || sec <= 0) return '-';
+    const days = Math.floor(sec / 86400);
+    const hours = Math.floor((sec % 86400) / 3600);
+    const mins = Math.floor((sec % 3600) / 60);
+    if (days > 0) return `${days}天 ${hours}时`;
+    if (hours > 0) return `${hours}时 ${mins}分`;
+    return `${mins}分钟`;
+  }
+
+  function engineName(e) {
+    return e === 'http_direct' ? 'VPS 直连' : 'Ookla';
+  }
+
+  function phaseLabel(p) {
+    const map = { init: '初始化连接', ping: '延迟探测', download: '下行测速', upload: '上行测速' };
+    return map[p] || p || '执行中';
+  }
+
+  function toast(msg, kind) {
+    const el = document.createElement('div');
+    el.className = 'toast';
+    const color = kind === 'ok' ? 'var(--success)' : kind === 'err' ? 'var(--error)' : kind === 'warn' ? 'var(--warning)' : 'var(--primary)';
+    el.innerHTML = `<span class="dot" style="color:${color}"></span><span>${esc(msg)}</span>`;
+    document.getElementById('toast-stack').appendChild(el);
+    setTimeout(() => {
+      el.style.opacity = '0';
+      el.style.transition = 'opacity 0.25s';
+      setTimeout(() => el.remove(), 260);
+    }, 3400);
+  }
+
+  async function copyText(text, successMsg) {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(successMsg || '已复制到剪贴板', 'ok');
+    } catch (_) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+      toast(successMsg || '已复制到剪贴板', 'ok');
+    }
+  }
+
+  async function api(path, opts) {
+    const res = await fetch(path, Object.assign({
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin'
+    }, opts || {}));
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401 && path !== '/api/v1/auth/login') {
+      showLogin();
+      throw new Error('登录已失效，请重新登录');
+    }
+    if (!res.ok) {
+      throw new Error(data.error || `请求失败 (${res.status})`);
+    }
+    return data;
+  }
+
+  // ========================
+  // Theme & Auth
+  // ========================
+  function initTheme() {
+    const saved = localStorage.getItem('speedhub_theme') || 'dark';
+    document.documentElement.setAttribute('data-theme', saved);
+  }
+
+  function toggleTheme() {
+    const cur = document.documentElement.getAttribute('data-theme') || 'dark';
+    const next = cur === 'dark' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', next);
+    localStorage.setItem('speedhub_theme', next);
+  }
+
+  function showLogin() {
+    state.authenticated = false;
+    closeSSE();
+    document.getElementById('app-view').classList.add('hidden');
+    document.getElementById('login-view').classList.remove('hidden');
+  }
+
+  async function showApp() {
+    state.authenticated = true;
+    document.getElementById('login-view').classList.add('hidden');
+    document.getElementById('app-view').classList.remove('hidden');
+    await loadOverview();
+    connectSSE();
+  }
+
+  async function checkAuth() {
+    try {
+      const me = await api('/api/v1/auth/me');
+      if (me.authenticated) {
+        state.username = me.username;
+        await showApp();
+        return;
+      }
+    } catch (_) {}
+    showLogin();
+  }
+
+  // ========================
+  // Data Loading & SSE
+  // ========================
+  async function loadOverview() {
+    try {
+      const data = await api('/api/v1/overview');
+      state.stats = data.stats || state.stats;
+      state.nodes = data.nodes || [];
+      state.activeTasks = data.active_tasks || [];
+      state.results = data.results || [];
+      state.enrollmentToken = data.enrollment_token || null;
+      if (data.public_url) state.publicUrl = data.public_url;
+      renderAll();
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  }
+
+  function closeSSE() {
+    if (state.sse) {
+      state.sse.close();
+      state.sse = null;
+    }
+  }
+
+  function setSSEIndicator(ok) {
+    const el = document.getElementById('sse-indicator');
+    if (!el) return;
+    el.className = `status-inline ${ok ? 'ok' : 'err'}`;
+    el.innerHTML = `<span class="dot ${ok ? 'pulse' : ''}"></span>${ok ? 'SSE 已连接' : 'SSE 重连中'}`;
+  }
+
+  function connectSSE() {
+    closeSSE();
+    const es = new EventSource('/api/v1/events');
+    state.sse = es;
+    es.onopen = () => setSSEIndicator(true);
+    es.onerror = () => setSSEIndicator(false);
+    es.onmessage = ev => {
+      try {
+        const msg = JSON.parse(ev.data);
+        handleSSEEvent(msg.event, msg.data);
+      } catch (_) {}
+    };
+  }
+
+  function handleSSEEvent(event, data) {
+    if (event === 'init') {
+      state.activeTasks = (data && data.active_tasks) || [];
+      renderLiveRunner();
+      return;
+    }
+    if (event === 'node.registered') {
+      toast(`新节点已接入：${data.name || data.node_id}`, 'ok');
+      loadOverview();
+      return;
+    }
+    if (event === 'node.status') {
+      const node = state.nodes.find(n => n.id === data.node_id);
+      if (node) {
+        node.status = data.status;
+        recomputeStats();
+        renderAll();
+      } else {
+        loadOverview();
+      }
+      return;
+    }
+    if (event === 'node.heartbeat') {
+      const node = state.nodes.find(n => n.id === data.node_id);
+      if (node) {
+        node.status = 'online';
+        if (data.os_type) node.os_type = data.os_type;
+        if (data.os_info) node.os_info = data.os_info;
+        node.cpu_pct = data.cpu_pct;
+        node.mem_pct = data.mem_pct;
+        node.uptime_sec = data.uptime_sec;
+        node.has_ookla = data.has_ookla;
+        if (data.wan_ip) node.wan_ip = data.wan_ip;
+        if (data.interfaces) node.interfaces = data.interfaces;
+        if (state.activeTab === 'nodes') updateNodesTableBody();
+      }
+      return;
+    }
+    if (event === 'speedtest.started' || event === 'speedtest.progress') {
+      const idx = state.activeTasks.findIndex(t => t.node_id === data.node_id);
+      if (idx >= 0) state.activeTasks[idx] = data;
+      else state.activeTasks.push(data);
+      renderLiveRunner();
+      if (event === 'speedtest.started') renderMain();
+      return;
+    }
+    if (event === 'speedtest.result') {
+      state.activeTasks = state.activeTasks.filter(t => t.node_id !== data.node_id);
+      if (data.status === 'success') {
+        toast(`${data.node_name} 测速完成：↓ ${fmtNum(data.download_mbps)}M / ↑ ${fmtNum(data.upload_mbps)}M (${fmtNum(data.ping_ms)}ms)`, 'ok');
+      } else {
+        toast(`${data.node_name} 测速失败：${data.error_msg || data.status}`, 'err');
+      }
+      loadOverview();
+      return;
+    }
+    if (event === 'speedtest.failed') {
+      state.activeTasks = state.activeTasks.filter(t => t.node_id !== data.node_id);
+      toast(data.error || '测速任务异常终止', 'err');
+      loadOverview();
+    }
+  }
+
+  function recomputeStats() {
+    let online = 0, measured = 0, sDown = 0, sUp = 0, sPing = 0;
+    state.nodes.forEach(n => {
+      if (n.status === 'online') {
+        online++;
+        if (n.latest_result && n.latest_result.status === 'success') {
+          sDown += n.latest_result.download_mbps;
+          sUp += n.latest_result.upload_mbps;
+          sPing += n.latest_result.ping_ms;
+          measured++;
+        }
+      }
+    });
+    state.stats.total_nodes = state.nodes.length;
+    state.stats.online_nodes = online;
+    state.stats.avg_download = measured ? sDown / measured : 0;
+    state.stats.avg_upload = measured ? sUp / measured : 0;
+    state.stats.avg_ping = measured ? sPing / measured : 0;
+  }
+
+  // ========================
+  // Render Core
+  // ========================
+  function isNodeTesting(nodeId) {
+    return state.activeTasks.some(t => t.node_id === nodeId);
+  }
+
+  function osBadgeHtml(node) {
+    if (node.os_type === 'openwrt') {
+      return '<span class="tag mono" style="color:var(--chart-6);border-color:color-mix(in srgb, var(--chart-6) 35%, transparent)">OpenWrt</span>';
+    }
+    return '<span class="tag mono" style="color:var(--chart-4);border-color:color-mix(in srgb, var(--chart-4) 35%, transparent)">Linux</span>';
+  }
+
+  function statusBadgeHtml(node) {
+    if (isNodeTesting(node.id)) {
+      return '<span class="pill pill-primary"><span class="dot pulse"></span>测速中</span>';
+    }
+    if (node.status === 'online') {
+      return '<span class="pill pill-ok"><span class="dot"></span>在线</span>';
+    }
+    return '<span class="pill pill-err"><span class="dot"></span>离线</span>';
+  }
+
+  function renderNav() {
+    const dNav = document.getElementById('desktop-nav');
+    const mNav = document.getElementById('mobile-nav');
+    const onlineCount = state.nodes.filter(n => n.status === 'online').length;
+    document.getElementById('sidebar-online-count').textContent = `${onlineCount} / ${state.nodes.length}`;
+
+    dNav.innerHTML = navItems.map(item => `
+      <button type="button" class="nav-btn ${state.activeTab === item.id ? 'active' : ''}" data-tab="${item.id}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${item.icon}</svg>
+        <span>${item.label}</span>
+        ${item.id === 'nodes' ? `<span class="nav-count mono">${onlineCount}/${state.nodes.length}</span>` : ''}
+      </button>
+    `).join('');
+
+    mNav.innerHTML = navItems.map(item => `
+      <button type="button" class="nav-btn ${state.activeTab === item.id ? 'active' : ''}" style="width:auto;padding:6px 11px" data-tab="${item.id}">
+        <span>${item.label}</span>
+      </button>
+    `).join('');
+
+    const active = navItems.find(i => i.id === state.activeTab) || navItems[0];
+    document.getElementById('page-title').textContent = active.label;
+    document.getElementById('page-subtitle').textContent = active.subtitle;
+  }
+
+  function renderLiveRunner() {
+    const container = document.getElementById('live-runner');
+    if (state.activeTasks.length === 0) {
+      container.classList.add('hidden');
+      container.innerHTML = '';
+      return;
+    }
+    container.classList.remove('hidden');
+    container.innerHTML = `
+      <div class="live-box">
+        <div class="sidebar-card-row">
+          <div class="status-inline" style="color:var(--primary)">
+            <span class="dot pulse"></span>
+            <span>正在执行测速指令（${state.activeTasks.length} 台节点进行中）</span>
+          </div>
+          <span class="muted mono" style="font-size:12px">WSS 实时进度流</span>
+        </div>
+        <div class="live-grid">
+          ${state.activeTasks.map(t => {
+            const readout = t.phase === 'download'
+              ? `↓ ${fmtNum(t.current_mbps)} Mbps`
+              : t.phase === 'upload'
+                ? `↑ ${fmtNum(t.current_mbps)} Mbps`
+                : t.ping_ms > 0
+                  ? `${fmtNum(t.ping_ms)} ms`
+                  : phaseLabel(t.phase);
+            return `
+              <div class="live-item">
+                <div class="sidebar-card-row">
+                  <strong>${esc(t.node_name)} <span class="muted" style="font-weight:400">(${engineName(t.engine)}${t.interface ? ' · ' + esc(t.interface) : ''})</span></strong>
+                  <span class="mono" style="color:var(--primary);font-weight:700">${esc(readout)}</span>
+                </div>
+                <div class="progress-track">
+                  <div class="progress-fill" style="width:${Math.min(100, Math.max(3, Number(t.progress_pct || 0)))}%"></div>
+                </div>
+                <div class="sidebar-card-row muted">
+                  <span>${esc(t.message || phaseLabel(t.phase))}</span>
+                  <span class="mono">${Math.round(t.progress_pct || 0)}%</span>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  function buildTrendChartHtml() {
+    const nodesWithData = state.nodes.filter(n => n.history && n.history.length > 0);
+    const target = state.chartNodeFilter === 'all'
+      ? nodesWithData
+      : nodesWithData.filter(n => n.id === state.chartNodeFilter);
+
+    if (target.length === 0) {
+      return '<div class="empty-state"><div>暂无历史测速趋势数据</div><div style="font-size:12px">接入 Linux / OpenWrt 节点并完成首次测速后将自动绘制曲线</div></div>';
+    }
+
+    const pickVal = p => state.chartMetric === 'download' ? p.download_mbps : state.chartMetric === 'upload' ? p.upload_mbps : p.ping_ms;
+    const unit = state.chartMetric === 'ping' ? 'ms' : 'Mbps';
+    const allVals = target.flatMap(n => n.history.map(pickVal));
+    const maxVal = Math.max(...allVals, 10) * 1.15;
+
+    const W = 720, H = 220, padL = 50, padR = 20, padT = 18, padB = 30;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+    const yPos = v => padT + plotH - (v / maxVal) * plotH;
+
+    let grid = '';
+    for (let i = 0; i <= 4; i++) {
+      const v = (maxVal / 4) * i;
+      const y = yPos(v);
+      grid += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--border)" stroke-dasharray="3 3" stroke-width="1"/>`;
+      grid += `<text x="${padL - 8}" y="${y + 4}" text-anchor="end" fill="var(--muted)" font-size="12" font-family="monospace">${Math.round(v)}</text>`;
+    }
+
+    let series = '';
+    const sampleLabels = target[0].history;
+    let xLabels = '';
+    sampleLabels.forEach((pt, i) => {
+      const denom = Math.max(sampleLabels.length - 1, 1);
+      const x = padL + (i / denom) * plotW;
+      if (sampleLabels.length <= 6 || i === 0 || i === sampleLabels.length - 1 || i % 2 === 0) {
+        xLabels += `<text x="${x.toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="var(--muted)" font-size="12">${esc(fmtShortTime(pt.tested_at) || '#' + (i + 1))}</text>`;
+      }
+    });
+
+    target.forEach(node => {
+      const cIdx = state.nodes.findIndex(x => x.id === node.id) % chartColors.length;
+      const color = chartColors[Math.max(0, cIdx)];
+      const pts = node.history;
+      const denom = Math.max(pts.length - 1, 1);
+      const coords = pts.map((p, idx) => {
+        const x = pts.length === 1 ? padL + plotW / 2 : padL + (idx / denom) * plotW;
+        const y = yPos(pickVal(p));
+        return { x, y, p };
+      });
+      if (coords.length > 1) {
+        const d = coords.map((c, idx) => `${idx === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`).join(' ');
+        series += `<path d="${d}" fill="none" stroke="${color}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>`;
+      }
+      coords.forEach(c => {
+        series += `<circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="3.6" fill="var(--card)" stroke="${color}" stroke-width="2"><title>${esc(node.name)} (${fmtTime(c.p.tested_at)}): ${fmtNum(pickVal(c.p))} ${unit}</title></circle>`;
+      });
+    });
+
+    const legend = target.map(node => {
+      const cIdx = state.nodes.findIndex(x => x.id === node.id) % chartColors.length;
+      return `<span class="legend-item"><span class="legend-dot" style="background:${chartColors[Math.max(0, cIdx)]}"></span>${esc(node.name)}</span>`;
+    }).join('');
+
+    return `
+      <div class="chart-wrap">
+        <svg viewBox="0 0 ${W} ${H}" class="chart-svg" role="img" aria-label="历史测速趋势">
+          ${grid}${xLabels}${series}
+        </svg>
+      </div>
+      <div class="chart-legend">
+        ${legend}
+        <span style="margin-left:auto">单位：${unit}（悬停节点圆点查看精确值）</span>
+      </div>
+    `;
+  }
+
+  function renderOverview() {
+    const s = state.stats;
+    const nodesWithHist = state.nodes.filter(n => n.history && n.history.length > 0);
+
+    const cardsHtml = state.nodes.length === 0
+      ? `<div class="card empty-state">
+           <div>还没有已接入的节点</div>
+           <div style="font-size:12px">前往「节点接入」复制一键安装命令到 Linux 或 OpenWrt 终端运行，几秒内即可上线</div>
+           <button type="button" class="btn btn-primary" data-tab="deploy">去接入第一个节点</button>
+         </div>`
+      : `<div class="node-cards-grid">${state.nodes.map(n => {
+          const r = n.latest_result;
+          const busy = isNodeTesting(n.id);
+          const disabled = n.status !== 'online' || busy;
+          return `
+            <div class="card" style="display:flex;flex-direction:column;justify-content:space-between;gap:12px">
+              <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+                <div class="min-w-0">
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                    <button type="button" class="link-btn" style="color:var(--fg);font-size:14px;font-weight:700" data-detail-node="${esc(n.id)}">${esc(n.name)}</button>
+                    ${osBadgeHtml(n)}
+                  </div>
+                  <div class="muted" style="font-size:12px;margin-top:2px">${esc(n.os_info || n.model || n.arch || 'Linux')} ${n.isp ? '· ' + esc(n.isp) : ''}</div>
+                </div>
+                ${statusBadgeHtml(n)}
+              </div>
+
+              <div class="metrics-strip">
+                <div>
+                  <div class="m-lbl">下行</div>
+                  <div class="m-val mono">${r && r.status === 'success' ? fmtNum(r.download_mbps) : '-'}</div>
+                  <div class="m-lbl">Mbps</div>
+                </div>
+                <div>
+                  <div class="m-lbl">上行</div>
+                  <div class="m-val mono">${r && r.status === 'success' ? fmtNum(r.upload_mbps) : '-'}</div>
+                  <div class="m-lbl">Mbps</div>
+                </div>
+                <div>
+                  <div class="m-lbl">延迟</div>
+                  <div class="m-val mono">${r && r.status === 'success' ? fmtNum(r.ping_ms) : '-'}</div>
+                  <div class="m-lbl">ms</div>
+                </div>
+              </div>
+
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px">
+                <div style="display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden">
+                  <span class="tag mono">${n.has_ookla ? 'Ookla 就绪' : '仅直连'}</span>
+                  ${r && r.cpu_peak_pct >= 90 ? `<span class="pill pill-warn">CPU ${Math.round(r.cpu_peak_pct)}%</span>` : `<span class="muted">${r ? fmtTime(r.tested_at) : '尚未测速'}</span>`}
+                </div>
+                <button type="button" class="btn btn-primary btn-sm" ${disabled ? 'disabled' : ''} data-quick-test="${esc(n.id)}">
+                  ${busy ? '测速中...' : '立即测速'}
+                </button>
+              </div>
+            </div>
+          `;
+        }).join('')}</div>`;
+
+    return `
+      <section class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label"><span>在线测速节点</span><span class="pill pill-ok">WSS</span></div>
+          <div class="kpi-value mono">${s.online_nodes} <span class="kpi-unit">/ ${s.total_nodes}</span></div>
+          <div class="kpi-sub">${s.total_nodes - s.online_nodes} 台离线</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label"><span>在线平均下行</span><span style="color:var(--chart-1);font-weight:700">↓ DL</span></div>
+          <div class="kpi-value mono">${fmtNum(s.avg_download)} <span class="kpi-unit">Mbps</span></div>
+          <div class="kpi-sub">基于各在线节点最近一次有效测速</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label"><span>在线平均上行</span><span style="color:var(--chart-2);font-weight:700">↑ UL</span></div>
+          <div class="kpi-value mono">${fmtNum(s.avg_upload)} <span class="kpi-unit">Mbps</span></div>
+          <div class="kpi-sub">支持 Ookla 与 VPS 直连</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label"><span>平均空载延迟</span><span style="color:var(--chart-3);font-weight:700">RTT</span></div>
+          <div class="kpi-value mono">${fmtNum(s.avg_ping)} <span class="kpi-unit">ms</span></div>
+          <div class="kpi-sub">累计回传 ${state.results.length} 条记录</div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">多节点历史测速趋势</h2>
+            <p class="card-desc">展示各 Linux / OpenWrt 节点最近 12 次成功回传的带宽与延迟变化</p>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+            <div class="segmented">
+              <button type="button" class="${state.chartMetric === 'download' ? 'active' : ''}" data-chart-metric="download">下行</button>
+              <button type="button" class="${state.chartMetric === 'upload' ? 'active' : ''}" data-chart-metric="upload">上行</button>
+              <button type="button" class="${state.chartMetric === 'ping' ? 'active' : ''}" data-chart-metric="ping">延迟</button>
+            </div>
+            <select id="chart-node-select" style="width:auto;padding:5px 10px;font-size:12px">
+              <option value="all" ${state.chartNodeFilter === 'all' ? 'selected' : ''}>全部节点</option>
+              ${nodesWithHist.map(n => `<option value="${esc(n.id)}" ${state.chartNodeFilter === n.id ? 'selected' : ''}>${esc(n.name)}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+        ${buildTrendChartHtml()}
+      </section>
+
+      <section style="display:flex;flex-direction:column;gap:12px">
+        <div class="sidebar-card-row">
+          <h2 class="card-title">快速测速面板</h2>
+          <button type="button" class="link-btn" data-tab="nodes">查看节点管理 &rarr;</button>
+        </div>
+        ${cardsHtml}
+      </section>
+    `;
+  }
+
+  function buildNodesRowsHtml() {
+    const q = state.nodeSearch.trim().toLowerCase();
+    const list = state.nodes.filter(n => {
+      const okGroup = state.nodeGroupFilter === 'all' || n.group_name === state.nodeGroupFilter;
+      const okOS = state.nodeOSFilter === 'all' || (n.os_type || 'linux') === state.nodeOSFilter;
+      const okSearch = !q || (n.name || '').toLowerCase().includes(q) || (n.model || '').toLowerCase().includes(q) || (n.os_info || '').toLowerCase().includes(q) || (n.wan_ip || '').includes(q);
+      return okGroup && okOS && okSearch;
+    });
+
+    if (list.length === 0) {
+      return '<tr><td colspan="7" style="text-align:center;padding:34px;color:var(--muted)">暂无匹配的节点</td></tr>';
+    }
+
+    return list.map(n => {
+      const busy = isNodeTesting(n.id);
+      const checked = state.selectedNodeIds.has(n.id);
+      const r = n.latest_result;
+      const ifaces = (n.interfaces || []).slice(0, 4);
+      return `
+        <tr>
+          <td><input type="checkbox" ${checked ? 'checked' : ''} ${n.status !== 'online' ? 'disabled' : ''} data-select-node="${esc(n.id)}" /></td>
+          <td>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <button type="button" class="link-btn" style="color:var(--fg);font-weight:700" data-detail-node="${esc(n.id)}">${esc(n.name)}</button>
+              ${osBadgeHtml(n)}
+              <span class="tag">${esc(n.group_name || '默认分组')}</span>
+            </div>
+            <div class="muted" style="margin-top:2px">${esc(n.os_info || '-')} · ${esc(n.model || '-')} · <span class="mono">${esc(n.arch || '-')}</span></div>
+          </td>
+          <td>
+            <div>${statusBadgeHtml(n)}</div>
+            <div class="muted mono" style="margin-top:4px">${n.has_ookla ? 'Ookla CLI' : '无 Ookla'} · ${esc(n.agent_version || '')}</div>
+          </td>
+          <td>
+            <div class="mono">${esc(n.wan_ip || '-')}</div>
+            <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px">
+              ${ifaces.map(i => `<span class="tag mono">${esc(i.name)}</span>`).join('')}
+            </div>
+          </td>
+          <td class="mono">
+            ${r && r.status === 'success'
+              ? `<div>↓ ${fmtNum(r.download_mbps)}M &nbsp; ↑ ${fmtNum(r.upload_mbps)}M</div><div class="muted" style="margin-top:2px">Ping ${fmtNum(r.ping_ms)}ms · ${fmtTime(r.tested_at)}</div>`
+              : '<span class="muted">暂无成功记录</span>'}
+          </td>
+          <td class="mono">
+            ${n.status === 'online'
+              ? `<div>CPU ${fmtNum(n.cpu_pct)}% · RAM ${fmtNum(n.mem_pct)}%</div><div class="muted" style="margin-top:2px">运行 ${fmtUptime(n.uptime_sec)}</div>`
+              : `<span class="muted">最后在线 ${fmtTime(n.last_seen_at)}</span>`}
+          </td>
+          <td class="text-right" style="white-space:nowrap">
+            <button type="button" class="btn btn-secondary btn-sm" data-detail-node="${esc(n.id)}">管理</button>
+            <button type="button" class="btn btn-primary btn-sm" ${n.status !== 'online' || busy ? 'disabled' : ''} data-quick-test="${esc(n.id)}">${busy ? '测速中' : '测速'}</button>
+          </td>
+        </tr>
+      `;
+    }).join('');
+  }
+
+  function updateNodesTableBody() {
+    const tb = document.getElementById('nodes-tbody');
+    if (tb) tb.innerHTML = buildNodesRowsHtml();
+    const selEl = document.getElementById('nodes-selected-count');
+    const batchBtn = document.getElementById('btn-batch-selected');
+    const cnt = [...state.selectedNodeIds].filter(id => state.nodes.some(n => n.id === id && n.status === 'online')).length;
+    if (selEl) selEl.textContent = String(cnt);
+    if (batchBtn) batchBtn.disabled = cnt === 0;
+  }
+
+  function renderNodes() {
+    const groups = ['all', ...new Set(state.nodes.map(n => n.group_name || '默认分组'))];
+    const selCount = [...state.selectedNodeIds].filter(id => state.nodes.some(n => n.id === id && n.status === 'online')).length;
+
+    return `
+      <section class="card-flush">
+        <div class="toolbar">
+          <div class="toolbar-left">
+            <input id="node-search-input" type="text" class="search-input" value="${esc(state.nodeSearch)}" placeholder="搜索节点名 / 系统 / 型号 / IP..." />
+            <div class="filter-pills">
+              <button type="button" class="btn btn-sm ${state.nodeOSFilter === 'all' ? 'btn-primary' : 'btn-secondary'}" data-os-filter="all">全部系统</button>
+              <button type="button" class="btn btn-sm ${state.nodeOSFilter === 'linux' ? 'btn-primary' : 'btn-secondary'}" data-os-filter="linux">Linux</button>
+              <button type="button" class="btn btn-sm ${state.nodeOSFilter === 'openwrt' ? 'btn-primary' : 'btn-secondary'}" data-os-filter="openwrt">OpenWrt</button>
+            </div>
+            <div class="filter-pills">
+              ${groups.map(g => `
+                <button type="button" class="btn btn-sm ${state.nodeGroupFilter === g ? 'btn-primary' : 'btn-secondary'}" data-group-filter="${esc(g)}">
+                  ${g === 'all' ? '全部分组' : esc(g)}
+                </button>
+              `).join('')}
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px;font-size:12px">
+            <span class="muted">已选 <strong id="nodes-selected-count" style="color:var(--fg)">${selCount}</strong> 台在线节点</span>
+            <button id="btn-batch-selected" type="button" class="btn btn-primary" ${selCount === 0 ? 'disabled' : ''}>批量发起测速</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:40px">选</th>
+                <th>节点名称 / 系统与硬件</th>
+                <th>状态 / 引擎</th>
+                <th>出口 IP / 接口</th>
+                <th>最近测速 (↓ / ↑ / Ping)</th>
+                <th>实时负载 / 运行时长</th>
+                <th class="text-right">操作</th>
+              </tr>
+            </thead>
+            <tbody id="nodes-tbody">${buildNodesRowsHtml()}</tbody>
+          </table>
+        </div>
+      </section>
+    `;
+  }
+
+  function renderResults() {
+    const filtered = state.resultNodeFilter
+      ? state.results.filter(r => r.node_id === state.resultNodeFilter)
+      : state.results;
+
+    return `
+      <section class="card-flush">
+        <div class="toolbar">
+          <div>
+            <h2 class="card-title">节点测速回传记录</h2>
+            <p class="card-desc">所有由 Linux / OpenWrt Agent 测速完成后自动回传并入库的原始数据</p>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px">
+            <select id="result-node-select" style="width:auto;padding:6px 10px;font-size:12px">
+              <option value="">全部节点</option>
+              ${state.nodes.map(n => `<option value="${esc(n.id)}" ${state.resultNodeFilter === n.id ? 'selected' : ''}>${esc(n.name)}</option>`).join('')}
+            </select>
+            <span class="tag mono">${filtered.length} 条</span>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>回传时间 / 耗时</th>
+                <th>节点名称</th>
+                <th>引擎 / 出口</th>
+                <th>下行 (Mbps)</th>
+                <th>上行 (Mbps)</th>
+                <th>延迟 / 抖动</th>
+                <th>测速点 & CPU 峰值</th>
+                <th class="text-right">原始报文</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${filtered.length === 0
+                ? '<tr><td colspan="8" style="text-align:center;padding:36px;color:var(--muted)">暂无测速回传记录</td></tr>'
+                : filtered.map(r => `
+                  <tr>
+                    <td class="mono">
+                      <div>${fmtTime(r.tested_at)}</div>
+                      <div class="muted">${r.duration_ms ? fmtNum(r.duration_ms / 1000) + 's' : '-'} · ${esc(r.task_id)}</div>
+                    </td>
+                    <td>
+                      <div style="font-weight:600">${esc(r.node_name)}</div>
+                      <div class="muted">${esc(r.isp || r.external_ip || '')}</div>
+                    </td>
+                    <td>
+                      <span class="pill ${r.status === 'success' ? 'pill-primary' : 'pill-err'}">${engineName(r.engine)}</span>
+                      <div class="muted mono" style="margin-top:3px">${esc(r.interface || '默认出口')}</div>
+                    </td>
+                    <td class="mono" style="font-size:14px;font-weight:700;color:var(--chart-1)">${r.status === 'success' ? fmtNum(r.download_mbps) : '-'}</td>
+                    <td class="mono" style="font-size:14px;font-weight:700;color:var(--chart-2)">${r.status === 'success' ? fmtNum(r.upload_mbps) : '-'}</td>
+                    <td class="mono">
+                      ${r.status === 'success'
+                        ? `<div>${fmtNum(r.ping_ms)} ms</div><div class="muted">±${fmtNum(r.jitter_ms)}ms · 丢包 ${fmtNum(r.packet_loss)}%</div>`
+                        : `<span style="color:var(--error)">${esc(r.error_msg || r.status)}</span>`}
+                    </td>
+                    <td>
+                      <div>${esc(r.server_name || '-')} ${r.result_url ? `<a href="${esc(r.result_url)}" target="_blank" rel="noopener" style="color:var(--primary)">↗</a>` : ''}</div>
+                      <div style="margin-top:3px">
+                        ${r.cpu_peak_pct >= 90
+                          ? `<span class="pill pill-warn mono">CPU 峰值 ${Math.round(r.cpu_peak_pct)}% 瓶颈</span>`
+                          : `<span class="muted mono">CPU 峰值 ${fmtNum(r.cpu_peak_pct)}%</span>`}
+                      </div>
+                    </td>
+                    <td class="text-right">
+                      <button type="button" class="btn btn-secondary btn-sm mono" data-raw-result="${esc(r.id)}">JSON</button>
+                    </td>
+                  </tr>
+                `).join('')}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    `;
+  }
+
+  function buildInstallCommand() {
+    const base = (state.publicUrl || window.location.origin).replace(/\/+$/, '');
+    const tok = (state.enrollmentToken && state.enrollmentToken.token) || '<TOKEN>';
+    const name = state.deploy.nodeName.trim() || 'Linux-Node-01';
+    const group = state.deploy.groupName.trim() || '默认分组';
+    const ooklaFlag = state.deploy.withOokla ? '--with-ookla' : '--no-ookla';
+    const shellRunner = state.deploy.useSudo ? 'sudo sh' : 'sh';
+    return `curl -fsSL ${base}/install.sh | ${shellRunner} -s -- \\\n  --server "${base}" \\\n  --token "${tok}" \\\n  --name "${name}" \\\n  --group "${group}" \\\n  ${ooklaFlag}`;
+  }
+
+  function renderDeploy() {
+    const tok = (state.enrollmentToken && state.enrollmentToken.token) || '';
+    const cmd = buildInstallCommand();
+    return `
+      <div class="grid-2">
+        <section class="card" style="display:flex;flex-direction:column;gap:14px">
+          <div>
+            <h2 class="card-title">Linux / OpenWrt 通用一键接入命令</h2>
+            <p class="card-desc">自动识别 x86_64 / ARM64 / ARMv7 与服务管理器（systemd / OpenWrt procd / Alpine OpenRC），直接从管理端下载 Agent 与缓存的 Ookla CLI</p>
+          </div>
+
+          <div class="grid-2">
+            <div class="field">
+              <label for="dep-name">节点名称</label>
+              <input id="dep-name" type="text" value="${esc(state.deploy.nodeName)}" />
+            </div>
+            <div class="field">
+              <label for="dep-group">归属分组</label>
+              <input id="dep-group" type="text" value="${esc(state.deploy.groupName)}" />
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="dep-token">当前接入令牌 (Enrollment Token)</label>
+            <div class="input-group">
+              <input id="dep-token" type="text" class="mono" readonly value="${esc(tok)}" />
+              <button id="btn-rotate-token" type="button" class="btn btn-secondary">轮换令牌</button>
+            </div>
+          </div>
+
+          <label class="check-label">
+            <input id="dep-ookla" type="checkbox" ${state.deploy.withOokla ? 'checked' : ''} />
+            <span>自动通过管理端 VPS 缓存安装官方 Ookla Speedtest CLI（推荐开启）</span>
+          </label>
+
+          <label class="check-label">
+            <input id="dep-sudo" type="checkbox" ${state.deploy.useSudo ? 'checked' : ''} />
+            <span>非 root 账号使用 sudo 执行（Ubuntu/Debian 普通用户开启；OpenWrt 默认 root 无需勾选）</span>
+          </label>
+
+          <div class="field">
+            <div class="field-row">
+              <label>在目标 Linux 或 OpenWrt 终端执行以下命令</label>
+              <button id="btn-copy-install" type="button" class="link-btn">复制安装命令</button>
+            </div>
+            <pre id="deploy-cmd-pre" class="code-block">${esc(cmd)}</pre>
+          </div>
+        </section>
+
+        <section class="card" style="display:flex;flex-direction:column;gap:14px">
+          <div>
+            <h2 class="card-title">Linux 与 OpenWrt 运维命令参考</h2>
+            <p class="card-desc">Agent 严格遵循白名单安全策略，不接受管理端下发的任意 Shell 指令</p>
+          </div>
+          <div class="field">
+            <label>主流 Linux (Ubuntu / Debian / CentOS / Armbian — systemd)</label>
+            <pre class="code-block">systemctl status speedhub-agent
+journalctl -u speedhub-agent -f
+cat /etc/speedhub/agent.conf</pre>
+          </div>
+          <div class="field">
+            <label>OpenWrt 软路由 (procd + UCI)</label>
+            <pre class="code-block">/etc/init.d/speedhub-agent status
+logread -e speedhub-agent
+cat /etc/config/speedhub-agent</pre>
+          </div>
+          <div class="field">
+            <label>卸载 Agent</label>
+            <pre class="code-block"># Linux (systemd)
+systemctl disable --now speedhub-agent
+rm -rf /etc/systemd/system/speedhub-agent.service /usr/local/bin/speedhub-agent /etc/speedhub
+
+# OpenWrt (procd)
+/etc/init.d/speedhub-agent stop && /etc/init.d/speedhub-agent disable
+rm -f /etc/init.d/speedhub-agent /usr/bin/speedhub-agent /etc/config/speedhub-agent</pre>
+          </div>
+        </section>
+      </div>
+    `;
+  }
+
+  function renderMain() {
+    const el = document.getElementById('main-content');
+    if (state.activeTab === 'overview') el.innerHTML = renderOverview();
+    else if (state.activeTab === 'nodes') el.innerHTML = renderNodes();
+    else if (state.activeTab === 'results') el.innerHTML = renderResults();
+    else if (state.activeTab === 'deploy') el.innerHTML = renderDeploy();
+    bindMainListeners();
+  }
+
+  function renderAll() {
+    renderNav();
+    renderLiveRunner();
+    renderMain();
+  }
+
+  // ========================
+  // Modals & Actions
+  // ========================
+  function openDispatchModal(preselectIds) {
+    const online = state.nodes.filter(n => n.status === 'online');
+    if (online.length === 0) {
+      toast('当前没有在线的节点，请先接入节点', 'warn');
+      return;
+    }
+    if (preselectIds && preselectIds.length > 0) {
+      state.modalSelectedIds = new Set(preselectIds.filter(id => online.some(n => n.id === id)));
+    } else {
+      state.modalSelectedIds = new Set(online.map(n => n.id));
+    }
+    renderModalNodeList();
+    document.getElementById('dispatch-modal').classList.remove('hidden');
+  }
+
+  function renderModalNodeList() {
+    const online = state.nodes.filter(n => n.status === 'online');
+    const el = document.getElementById('modal-node-list');
+    el.innerHTML = online.map(n => {
+      const picked = state.modalSelectedIds.has(n.id);
+      return `
+        <label class="node-pick-item ${picked ? 'picked' : ''}">
+          <input type="checkbox" ${picked ? 'checked' : ''} data-modal-node="${esc(n.id)}" />
+          <div class="min-w-0">
+            <div style="font-weight:600">${esc(n.name)}</div>
+            <div class="muted">${n.has_ookla ? 'Ookla 就绪' : '仅 VPS 直连'} · ${esc((n.interfaces || []).map(i => i.name).slice(0, 2).join(', ') || '默认出口')}</div>
+          </div>
+        </label>
+      `;
+    }).join('');
+  }
+
+  async function dispatchSpeedtest(nodeIDs, opts) {
+    try {
+      const resp = await api('/api/v1/speedtests', {
+        method: 'POST',
+        body: JSON.stringify({
+          node_ids: nodeIDs,
+          engine: opts.engine || 'ookla',
+          interface: opts.interface || '',
+          server_id: opts.server_id || '',
+          strategy: opts.strategy || 'parallel',
+          timeout_sec: 120
+        })
+      });
+      const started = (resp.outcomes || []).filter(o => o.status === 'started' || o.status === 'queued').length;
+      const skipped = (resp.outcomes || []).filter(o => o.status === 'skipped');
+      if (started > 0) {
+        toast(`已向 ${started} 台节点下发测速指令`, 'ok');
+      }
+      if (skipped.length > 0) {
+        toast(`跳过 ${skipped.length} 台节点：${skipped[0].message}`, 'warn');
+      }
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  }
+
+  function openNodeDetailModal(nodeId) {
+    const n = state.nodes.find(x => x.id === nodeId);
+    if (!n) return;
+    document.getElementById('detail-modal-title').textContent = `节点管理 · ${n.name}`;
+    const body = document.getElementById('detail-modal-body');
+    const ifaces = n.interfaces || [];
+    body.innerHTML = `
+      <div class="grid-2">
+        <div class="card" style="padding:12px">
+          <div class="muted" style="font-size:12px">系统与硬件信息</div>
+          <div style="font-weight:700;margin-top:4px;display:flex;align-items:center;gap:6px">${esc(n.os_info || '-')} ${osBadgeHtml(n)}</div>
+          <div class="muted mono" style="font-size:12px;margin-top:2px">${esc(n.model || '-')} · ${esc(n.arch || '-')}</div>
+        </div>
+        <div class="card" style="padding:12px">
+          <div class="muted" style="font-size:12px">连接与引擎状态</div>
+          <div style="margin-top:4px;display:flex;gap:6px;align-items:center">${statusBadgeHtml(n)} <span class="tag mono">${n.has_ookla ? 'Ookla CLI' : '未装 Ookla'}</span></div>
+          <div class="muted" style="font-size:12px;margin-top:4px">WAN: ${esc(n.wan_ip || '-')}</div>
+        </div>
+      </div>
+
+      <div class="field">
+        <label>已上报网络接口（点击可指定单条线路测速）</label>
+        <div style="display:flex;flex-wrap:wrap;gap:8px">
+          ${ifaces.length === 0 ? '<span class="muted">暂无接口信息</span>' : ifaces.map(i => `
+            <div class="tag" style="padding:5px 9px;display:inline-flex;align-items:center;gap:8px">
+              <span class="mono" style="color:var(--fg);font-weight:600">${esc(i.name)}</span>
+              <span class="mono">${esc(i.ip)}</span>
+              ${n.status === 'online' ? `<button type="button" class="link-btn" data-iface-test="${esc(n.id)}|${esc(i.name)}">测此线路</button>` : ''}
+            </div>
+          `).join('')}
+        </div>
+      </div>
+
+      <form id="edit-node-form" class="form-stack" style="padding-top:8px;border-top:1px solid var(--border)">
+        <div class="grid-2">
+          <div class="field">
+            <label for="edit-node-name">修改节点名称</label>
+            <input id="edit-node-name" type="text" value="${esc(n.name)}" required />
+          </div>
+          <div class="field">
+            <label for="edit-node-group">修改归属分组</label>
+            <input id="edit-node-group" type="text" value="${esc(n.group_name || '默认分组')}" required />
+          </div>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
+          <button id="btn-delete-node" type="button" class="btn btn-danger">删除此节点</button>
+          <button type="submit" class="btn btn-primary">保存修改</button>
+        </div>
+      </form>
+    `;
+
+    document.getElementById('detail-modal').classList.remove('hidden');
+
+    body.querySelectorAll('[data-iface-test]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const parts = btn.getAttribute('data-iface-test').split('|');
+        document.getElementById('detail-modal').classList.add('hidden');
+        dispatchSpeedtest([parts[0]], { engine: n.has_ookla ? 'ookla' : 'http_direct', interface: parts[1] });
+      });
+    });
+
+    document.getElementById('edit-node-form').addEventListener('submit', async e => {
+      e.preventDefault();
+      try {
+        await api(`/api/v1/nodes/${encodeURIComponent(n.id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            name: document.getElementById('edit-node-name').value.trim(),
+            group_name: document.getElementById('edit-node-group').value.trim()
+          })
+        });
+        document.getElementById('detail-modal').classList.add('hidden');
+        toast('节点信息已更新', 'ok');
+        await loadOverview();
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    });
+
+    document.getElementById('btn-delete-node').addEventListener('click', async () => {
+      if (!window.confirm(`确定删除节点「${n.name}」及其所有测速记录吗？`)) return;
+      try {
+        await api(`/api/v1/nodes/${encodeURIComponent(n.id)}`, { method: 'DELETE' });
+        document.getElementById('detail-modal').classList.add('hidden');
+        state.selectedNodeIds.delete(n.id);
+        toast('节点已删除并断开连接', 'ok');
+        await loadOverview();
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    });
+  }
+
+  async function openRawResultModal(resultId) {
+    try {
+      const rec = await api(`/api/v1/results/${encodeURIComponent(resultId)}`);
+      let pretty = rec.raw_json || '';
+      if (pretty) {
+        try { pretty = JSON.stringify(JSON.parse(pretty), null, 2); } catch (_) {}
+      } else {
+        pretty = JSON.stringify(rec, null, 2);
+      }
+      state.lastRawJson = pretty;
+      document.getElementById('detail-modal-title').textContent = `原始回传报文 · ${rec.task_id}`;
+      document.getElementById('detail-modal-body').innerHTML = `
+        <div class="muted" style="font-size:12px">节点：${esc(rec.node_name)} · 引擎：${engineName(rec.engine)} · 回传时间：${fmtTime(rec.tested_at)}</div>
+        <pre class="code-block">${esc(pretty)}</pre>
+        <div style="display:flex;justify-content:flex-end">
+          <button id="btn-copy-raw" type="button" class="btn btn-primary">复制 JSON</button>
+        </div>
+      `;
+      document.getElementById('detail-modal').classList.remove('hidden');
+      document.getElementById('btn-copy-raw').addEventListener('click', () => copyText(state.lastRawJson, 'JSON 已复制'));
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  }
+
+  // ========================
+  // Event Binding
+  // ========================
+  function bindMainListeners() {
+    const main = document.getElementById('main-content');
+
+    main.querySelectorAll('[data-tab]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.activeTab = btn.getAttribute('data-tab');
+        renderNav();
+        renderMain();
+      });
+    });
+
+    main.querySelectorAll('[data-chart-metric]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.chartMetric = btn.getAttribute('data-chart-metric');
+        renderMain();
+      });
+    });
+
+    const chartSel = document.getElementById('chart-node-select');
+    if (chartSel) {
+      chartSel.addEventListener('change', () => {
+        state.chartNodeFilter = chartSel.value;
+        renderMain();
+      });
+    }
+
+    main.querySelectorAll('[data-quick-test]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-quick-test');
+        const n = state.nodes.find(x => x.id === id);
+        dispatchSpeedtest([id], { engine: n && !n.has_ookla ? 'http_direct' : 'ookla' });
+      });
+    });
+
+    main.querySelectorAll('[data-detail-node]').forEach(btn => {
+      btn.addEventListener('click', () => openNodeDetailModal(btn.getAttribute('data-detail-node')));
+    });
+
+    main.querySelectorAll('[data-os-filter]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.nodeOSFilter = btn.getAttribute('data-os-filter');
+        renderMain();
+      });
+    });
+
+    main.querySelectorAll('[data-group-filter]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.nodeGroupFilter = btn.getAttribute('data-group-filter');
+        renderMain();
+      });
+    });
+
+    const searchInput = document.getElementById('node-search-input');
+    if (searchInput) {
+      searchInput.addEventListener('input', () => {
+        state.nodeSearch = searchInput.value;
+        updateNodesTableBody();
+        bindNodesTbodyEvents();
+      });
+    }
+
+    bindNodesTbodyEvents();
+
+    const batchSelBtn = document.getElementById('btn-batch-selected');
+    if (batchSelBtn) {
+      batchSelBtn.addEventListener('click', () => openDispatchModal([...state.selectedNodeIds]));
+    }
+
+    const resSel = document.getElementById('result-node-select');
+    if (resSel) {
+      resSel.addEventListener('change', () => {
+        state.resultNodeFilter = resSel.value;
+        renderMain();
+      });
+    }
+
+    main.querySelectorAll('[data-raw-result]').forEach(btn => {
+      btn.addEventListener('click', () => openRawResultModal(btn.getAttribute('data-raw-result')));
+    });
+
+    // Deploy tab controls
+    const depName = document.getElementById('dep-name');
+    const depGroup = document.getElementById('dep-group');
+    const depOokla = document.getElementById('dep-ookla');
+    const depSudo = document.getElementById('dep-sudo');
+    const updateDeployPre = () => {
+      const pre = document.getElementById('deploy-cmd-pre');
+      if (pre) pre.textContent = buildInstallCommand();
+    };
+    if (depName) depName.addEventListener('input', () => { state.deploy.nodeName = depName.value; updateDeployPre(); });
+    if (depGroup) depGroup.addEventListener('input', () => { state.deploy.groupName = depGroup.value; updateDeployPre(); });
+    if (depOokla) depOokla.addEventListener('change', () => { state.deploy.withOokla = depOokla.checked; updateDeployPre(); });
+    if (depSudo) depSudo.addEventListener('change', () => { state.deploy.useSudo = depSudo.checked; updateDeployPre(); });
+
+    const copyInstallBtn = document.getElementById('btn-copy-install');
+    if (copyInstallBtn) {
+      copyInstallBtn.addEventListener('click', () => copyText(buildInstallCommand(), '一键安装命令已复制'));
+    }
+
+    const rotateBtn = document.getElementById('btn-rotate-token');
+    if (rotateBtn) {
+      rotateBtn.addEventListener('click', async () => {
+        if (!window.confirm('轮换令牌后旧令牌将立即失效（已接入节点不受影响），确认继续？')) return;
+        try {
+          const resp = await api('/api/v1/enrollment-token/rotate', {
+            method: 'POST',
+            body: JSON.stringify({ default_group: state.deploy.groupName })
+          });
+          state.enrollmentToken = resp.enrollment_token;
+          renderMain();
+          toast('已生成新的接入令牌', 'ok');
+        } catch (err) {
+          toast(err.message, 'err');
+        }
+      });
+    }
+  }
+
+  function bindNodesTbodyEvents() {
+    const tb = document.getElementById('nodes-tbody');
+    if (!tb) return;
+    tb.querySelectorAll('[data-select-node]').forEach(cb => {
+      cb.addEventListener('change', () => {
+        const id = cb.getAttribute('data-select-node');
+        if (cb.checked) state.selectedNodeIds.add(id);
+        else state.selectedNodeIds.delete(id);
+        updateNodesTableBody();
+        bindNodesTbodyEvents();
+      });
+    });
+    tb.querySelectorAll('[data-detail-node]').forEach(btn => {
+      btn.addEventListener('click', () => openNodeDetailModal(btn.getAttribute('data-detail-node')));
+    });
+    tb.querySelectorAll('[data-quick-test]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-quick-test');
+        const n = state.nodes.find(x => x.id === id);
+        dispatchSpeedtest([id], { engine: n && !n.has_ookla ? 'http_direct' : 'ookla' });
+      });
+    });
+  }
+
+  // Global Listeners
+  document.addEventListener('click', e => {
+    const tabBtn = e.target.closest('#desktop-nav [data-tab], #mobile-nav [data-tab]');
+    if (tabBtn) {
+      state.activeTab = tabBtn.getAttribute('data-tab');
+      renderNav();
+      renderMain();
+      return;
+    }
+    const closeBtn = e.target.closest('[data-close]');
+    if (closeBtn) {
+      document.getElementById(closeBtn.getAttribute('data-close')).classList.add('hidden');
+      return;
+    }
+    if (e.target.classList.contains('modal-backdrop')) {
+      e.target.classList.add('hidden');
+    }
+  });
+
+  document.getElementById('modal-node-list').addEventListener('change', e => {
+    const id = e.target.getAttribute('data-modal-node');
+    if (!id) return;
+    if (e.target.checked) state.modalSelectedIds.add(id);
+    else state.modalSelectedIds.delete(id);
+    renderModalNodeList();
+  });
+
+  document.getElementById('btn-modal-toggle-all').addEventListener('click', () => {
+    const online = state.nodes.filter(n => n.status === 'online').map(n => n.id);
+    if (state.modalSelectedIds.size === online.length) state.modalSelectedIds.clear();
+    else state.modalSelectedIds = new Set(online);
+    renderModalNodeList();
+  });
+
+  document.getElementById('btn-open-dispatch').addEventListener('click', () => openDispatchModal());
+  document.getElementById('btn-refresh').addEventListener('click', () => loadOverview());
+  document.getElementById('theme-toggle-btn').addEventListener('click', toggleTheme);
+
+  document.getElementById('btn-confirm-dispatch').addEventListener('click', () => {
+    const ids = [...state.modalSelectedIds];
+    if (ids.length === 0) {
+      toast('请至少选择一个在线节点', 'warn');
+      return;
+    }
+    document.getElementById('dispatch-modal').classList.add('hidden');
+    dispatchSpeedtest(ids, {
+      engine: document.getElementById('modal-engine').value,
+      strategy: document.getElementById('modal-strategy').value,
+      interface: document.getElementById('modal-interface').value.trim(),
+      server_id: document.getElementById('modal-server-id').value.trim()
+    });
+  });
+
+  async function doLogout() {
+    await api('/api/v1/auth/logout', { method: 'POST' }).catch(() => {});
+    showLogin();
+  }
+  document.getElementById('logout-btn').addEventListener('click', doLogout);
+  document.getElementById('mobile-logout-btn').addEventListener('click', doLogout);
+
+  document.getElementById('login-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const errBox = document.getElementById('login-error');
+    const submitBtn = document.getElementById('login-submit');
+    errBox.classList.add('hidden');
+    submitBtn.disabled = true;
+    try {
+      await api('/api/v1/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({
+          username: document.getElementById('login-user').value.trim(),
+          password: document.getElementById('login-pass').value
+        })
+      });
+      document.getElementById('login-pass').value = '';
+      await showApp();
+    } catch (err) {
+      errBox.textContent = err.message;
+      errBox.classList.remove('hidden');
+    } finally {
+      submitBtn.disabled = false;
+    }
+  });
+
+  initTheme();
+  checkAuth();
+})();

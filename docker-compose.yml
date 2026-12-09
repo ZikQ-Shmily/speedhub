@@ -1,0 +1,33 @@
+services:
+  speedhub:
+    # GitHub Actions 自动构建发布的多架构镜像（amd64 / arm64）
+    image: ghcr.io/${GHCR_REPO:-zikq-shmily/speedhub}:latest
+    container_name: openwrt-speedhub
+    restart: unless-stopped
+    ports:
+      - "${SPEEDHUB_PORT:-8080}:8080"
+    environment:
+      - TZ=Asia/Shanghai
+      - ADMIN_USER=${ADMIN_USER:-admin}
+      - ADMIN_PASS=${ADMIN_PASS:?请先在 .env 中设置 ADMIN_PASS 强密码}
+      - PUBLIC_URL=${PUBLIC_URL:-}
+      - SESSION_SECRET=${SESSION_SECRET:-}
+      - DATA_RETENTION_DAYS=${DATA_RETENTION_DAYS:-90}
+    volumes:
+      - ./data:/data
+
+  # 可选：公网 VPS 绑定域名一键自动 HTTPS/WSS（执行 docker compose --profile https up -d 启用）
+  caddy:
+    image: caddy:2-alpine
+    container_name: openwrt-speedhub-caddy
+    profiles: ["https"]
+    restart: unless-stopped
+    depends_on:
+      - speedhub
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./caddy_data:/data
+      - ./caddy_config:/config

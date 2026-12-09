@@ -1,0 +1,566 @@
+package hub
+
+import (
+	"encoding/json"
+	"fmt"
+	"log"
+	"sync"
+	"time"
+
+	"openwrt-speedhub/internal/protocol"
+	"openwrt-speedhub/internal/store"
+
+	"github.com/gorilla/websocket"
+)
+
+// ActiveTask tracks an in-flight speedtest on a node (also serves as per-node lock).
+type ActiveTask struct {
+	TaskID      string  `json:"task_id"`
+	BatchID     string  `json:"batch_id"`
+	NodeID      string  `json:"node_id"`
+	NodeName    string  `json:"node_name"`
+	Engine      string  `json:"engine"`
+	Interface   string  `json:"interface"`
+	Phase       string  `json:"phase"`
+	ProgressPct float64 `json:"progress_pct"`
+	CurrentMbps float64 `json:"current_mbps"`
+	PingMs      float64 `json:"ping_ms"`
+	Message     string  `json:"message"`
+	StartedAt   string  `json:"started_at"`
+
+	doneCh chan struct{}
+}
+
+// DispatchOutcome reports the dispatch result for one node in a batch request.
+type DispatchOutcome struct {
+	NodeID  string `json:"node_id"`
+	TaskID  string `json:"task_id,omitempty"`
+	Status  string `json:"status"` // "started" | "queued" | "skipped"
+	Message string `json:"message,omitempty"`
+}
+
+// AgentConn represents a connected OpenWrt agent WebSocket session.
+type AgentConn struct {
+	NodeID   string
+	NodeName string
+	conn     *websocket.Conn
+	send     chan []byte
+	closeMu  sync.Mutex
+	closed   bool
+}
+
+func (a *AgentConn) Send(data []byte) bool {
+	a.closeMu.Lock()
+	defer a.closeMu.Unlock()
+	if a.closed {
+		return false
+	}
+	select {
+	case a.send <- data:
+		return true
+	default:
+		return false
+	}
+}
+
+func (a *AgentConn) Close() {
+	a.closeMu.Lock()
+	if !a.closed {
+		a.closed = true
+		close(a.send)
+		_ = a.conn.Close()
+	}
+	a.closeMu.Unlock()
+}
+
+// Hub coordinates live OpenWrt WebSocket sessions, task execution, and browser SSE clients.
+type Hub struct {
+	store *store.Store
+
+	mu         sync.RWMutex
+	agents     map[string]*AgentConn
+	running    map[string]*ActiveTask // keyed by node_id
+	taskDone   map[string]chan struct{}
+	sseClients map[chan []byte]struct{}
+}
+
+// New creates a new Hub instance.
+func New(st *store.Store) *Hub {
+	return &Hub{
+		store:      st,
+		agents:     make(map[string]*AgentConn),
+		running:    make(map[string]*ActiveTask),
+		taskDone:   make(map[string]chan struct{}),
+		sseClients: make(map[chan []byte]struct{}),
+	}
+}
+
+// RegisterAgent registers a new live WebSocket connection for an OpenWrt node.
+func (h *Hub) RegisterAgent(nodeID, nodeName string, conn *websocket.Conn) *AgentConn {
+	ac := &AgentConn{
+		NodeID:   nodeID,
+		NodeName: nodeName,
+		conn:     conn,
+		send:     make(chan []byte, 64),
+	}
+
+	h.mu.Lock()
+	if prev, ok := h.agents[nodeID]; ok {
+		prev.Close()
+	}
+	h.agents[nodeID] = ac
+	h.mu.Unlock()
+
+	_ = h.store.SetNodeStatus(nodeID, "online")
+	h.BroadcastUI("node.status", map[string]any{
+		"node_id": nodeID,
+		"status":  "online",
+	})
+
+	go h.writePump(ac)
+	return ac
+}
+
+// UnregisterAgent cleans up when an agent disconnects.
+func (h *Hub) UnregisterAgent(ac *AgentConn) {
+	h.mu.Lock()
+	current, ok := h.agents[ac.NodeID]
+	isSame := ok && current == ac
+	var interrupted *ActiveTask
+	if isSame {
+		delete(h.agents, ac.NodeID)
+		if t, busy := h.running[ac.NodeID]; busy {
+			interrupted = t
+			delete(h.running, ac.NodeID)
+			delete(h.taskDone, t.TaskID)
+		}
+	}
+	h.mu.Unlock()
+
+	ac.Close()
+
+	if isSame {
+		_ = h.store.SetNodeStatus(ac.NodeID, "offline")
+		h.BroadcastUI("node.status", map[string]any{
+			"node_id": ac.NodeID,
+			"status":  "offline",
+		})
+		if interrupted != nil {
+			close(interrupted.doneCh)
+			_ = h.store.UpdateTaskStatus(interrupted.TaskID, protocol.TaskFailed)
+			h.BroadcastUI("speedtest.failed", map[string]any{
+				"task_id": interrupted.TaskID,
+				"node_id": ac.NodeID,
+				"error":   "节点在测速过程中断开了连接（如测速完成将在恢复联网后通过队列补传）",
+			})
+		}
+	}
+}
+
+func (h *Hub) writePump(ac *AgentConn) {
+	ticker := time.NewTicker(25 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case msg, ok := <-ac.send:
+			_ = ac.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			if !ok {
+				_ = ac.conn.WriteMessage(websocket.CloseMessage, []byte{})
+				return
+			}
+			if err := ac.conn.WriteMessage(websocket.TextMessage, msg); err != nil {
+				log.Printf("[hub] write error to node %s: %v", ac.NodeID, err)
+				ac.Close()
+				return
+			}
+		case <-ticker.C:
+			_ = ac.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			if err := ac.conn.WriteMessage(websocket.PingMessage, nil); err != nil {
+				ac.Close()
+				return
+			}
+		}
+	}
+}
+
+// ServeAgentReadLoop reads incoming frames from an OpenWrt agent until disconnect.
+func (h *Hub) ServeAgentReadLoop(ac *AgentConn) {
+	defer h.UnregisterAgent(ac)
+
+	ac.conn.SetReadLimit(1 << 20) // 1MB max frame (covers raw Ookla JSON)
+	_ = ac.conn.SetReadDeadline(time.Now().Add(75 * time.Second))
+	ac.conn.SetPongHandler(func(string) error {
+		return ac.conn.SetReadDeadline(time.Now().Add(75 * time.Second))
+	})
+
+	for {
+		_, raw, err := ac.conn.ReadMessage()
+		if err != nil {
+			return
+		}
+		_ = ac.conn.SetReadDeadline(time.Now().Add(75 * time.Second))
+
+		var env protocol.Envelope
+		if err := json.Unmarshal(raw, &env); err != nil {
+			log.Printf("[hub] invalid json from node %s: %v", ac.NodeID, err)
+			continue
+		}
+
+		switch env.Type {
+		case protocol.TypeHeartbeat:
+			var hb protocol.HeartbeatPayload
+			if err := json.Unmarshal(env.Data, &hb); err == nil {
+				_ = h.store.UpdateNodeHeartbeat(ac.NodeID, hb)
+				h.BroadcastUI("node.heartbeat", map[string]any{
+					"node_id":    ac.NodeID,
+					"os_type":    hb.OSType,
+					"os_info":    hb.OSInfo,
+					"cpu_pct":    hb.CPUPct,
+					"mem_pct":    hb.MemPct,
+					"uptime_sec": hb.UptimeSec,
+					"wan_ip":     hb.WanIP,
+					"has_ookla":  hb.HasOokla,
+					"interfaces": hb.Interfaces,
+				})
+			}
+
+		case protocol.TypeSpeedtestProgress:
+			var p protocol.SpeedtestProgress
+			if err := json.Unmarshal(env.Data, &p); err == nil {
+				h.handleProgress(ac.NodeID, env.TaskID, p)
+			}
+
+		case protocol.TypeSpeedtestResult:
+			var res protocol.SpeedtestResult
+			if err := json.Unmarshal(env.Data, &res); err == nil {
+				if res.TaskID == "" {
+					res.TaskID = env.TaskID
+				}
+				h.HandleResult(ac.NodeID, res)
+				// Send ACK so agent can delete local queue copy
+				ackFrame, _ := protocol.EncodeEnvelope(protocol.TypeAck, res.TaskID, time.Now().Unix(), map[string]string{
+					"status": "ok",
+				})
+				ac.Send(ackFrame)
+			}
+		}
+	}
+}
+
+func (h *Hub) handleProgress(nodeID, taskID string, p protocol.SpeedtestProgress) {
+	h.mu.Lock()
+	t, ok := h.running[nodeID]
+	var snapshot ActiveTask
+	if ok && (taskID == "" || t.TaskID == taskID) {
+		t.Phase = p.Phase
+		t.ProgressPct = p.ProgressPct
+		t.CurrentMbps = p.CurrentMbps
+		if p.PingMs > 0 {
+			t.PingMs = p.PingMs
+		}
+		if p.Message != "" {
+			t.Message = p.Message
+		}
+		snapshot = *t
+	}
+	h.mu.Unlock()
+
+	if ok {
+		h.BroadcastUI("speedtest.progress", snapshot)
+	}
+}
+
+// HandleResult saves a finished speedtest result (from WSS or HTTP fallback) and notifies the UI.
+func (h *Hub) HandleResult(nodeID string, res protocol.SpeedtestResult) (*store.ResultRecord, error) {
+	rec, created, err := h.store.SaveResult(nodeID, res)
+	if err != nil {
+		log.Printf("[hub] save result error node=%s task=%s: %v", nodeID, res.TaskID, err)
+		return nil, err
+	}
+
+	h.mu.Lock()
+	if t, ok := h.running[nodeID]; ok && (res.TaskID == "" || t.TaskID == res.TaskID) {
+		delete(h.running, nodeID)
+		delete(h.taskDone, t.TaskID)
+		close(t.doneCh)
+	} else if ch, ok := h.taskDone[res.TaskID]; ok {
+		delete(h.taskDone, res.TaskID)
+		close(ch)
+	}
+	h.mu.Unlock()
+
+	if created && rec != nil {
+		// Omit bulky raw_json on SSE broadcast
+		slim := *rec
+		slim.RawJSON = ""
+		h.BroadcastUI("speedtest.result", slim)
+	}
+	return rec, nil
+}
+
+// DisconnectNode force-closes an agent connection (e.g., after node deletion).
+func (h *Hub) DisconnectNode(nodeID string) {
+	h.mu.Lock()
+	ac, ok := h.agents[nodeID]
+	if ok {
+		delete(h.agents, nodeID)
+	}
+	h.mu.Unlock()
+	if ok {
+		ac.Close()
+	}
+}
+
+// ActiveTasks returns a snapshot of all currently running speedtest tasks.
+func (h *Hub) ActiveTasks() []ActiveTask {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	list := make([]ActiveTask, 0, len(h.running))
+	for _, t := range h.running {
+		list = append(list, *t)
+	}
+	return list
+}
+
+// ConnectedCount returns the number of live WebSocket agent connections.
+func (h *Hub) ConnectedCount() int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return len(h.agents)
+}
+
+// DispatchBatch dispatches speedtest commands to one or more OpenWrt nodes.
+// strategy: "parallel" (default) or "staggered" (sequential one-by-one).
+func (h *Hub) DispatchBatch(nodeIDs []string, cmd protocol.SpeedtestCommand, strategy string) (string, []DispatchOutcome, error) {
+	if err := cmd.Validate(); err != nil {
+		return "", nil, err
+	}
+	if len(nodeIDs) == 0 {
+		return "", nil, fmt.Errorf("at least one node_id is required")
+	}
+
+	batchID := "bat_" + store.RandomHex(5)
+	outcomes := make([]DispatchOutcome, 0, len(nodeIDs))
+
+	// Deduplicate nodeIDs while preserving order
+	seen := make(map[string]bool)
+	uniqueIDs := make([]string, 0, len(nodeIDs))
+	for _, id := range nodeIDs {
+		if !seen[id] {
+			seen[id] = true
+			uniqueIDs = append(uniqueIDs, id)
+		}
+	}
+
+	if strategy == "staggered" && len(uniqueIDs) > 1 {
+		validQueue := make([]string, 0, len(uniqueIDs))
+		for _, id := range uniqueIDs {
+			h.mu.RLock()
+			_, online := h.agents[id]
+			_, busy := h.running[id]
+			h.mu.RUnlock()
+			if !online {
+				outcomes = append(outcomes, DispatchOutcome{NodeID: id, Status: "skipped", Message: "节点离线"})
+				continue
+			}
+			if busy {
+				outcomes = append(outcomes, DispatchOutcome{NodeID: id, Status: "skipped", Message: "节点正在测速中"})
+				continue
+			}
+			validQueue = append(validQueue, id)
+			outcomes = append(outcomes, DispatchOutcome{NodeID: id, Status: "queued", Message: "已加入错峰串行队列"})
+		}
+
+		if len(validQueue) > 0 {
+			go h.runStaggeredBatch(batchID, validQueue, cmd)
+		}
+		return batchID, outcomes, nil
+	}
+
+	// Parallel dispatch
+	for _, id := range uniqueIDs {
+		taskID, err := h.dispatchOne(batchID, id, cmd)
+		if err != nil {
+			outcomes = append(outcomes, DispatchOutcome{NodeID: id, Status: "skipped", Message: err.Error()})
+			continue
+		}
+		outcomes = append(outcomes, DispatchOutcome{NodeID: id, TaskID: taskID, Status: "started"})
+	}
+	return batchID, outcomes, nil
+}
+
+func (h *Hub) runStaggeredBatch(batchID string, nodeIDs []string, cmd protocol.SpeedtestCommand) {
+	for idx, id := range nodeIDs {
+		taskID, err := h.dispatchOne(batchID, id, cmd)
+		if err != nil {
+			log.Printf("[hub] staggered batch %s skip node %s: %v", batchID, id, err)
+			continue
+		}
+		h.mu.RLock()
+		doneCh := h.taskDone[taskID]
+		h.mu.RUnlock()
+		if doneCh != nil {
+			waitDur := time.Duration(cmd.TimeoutSec+15) * time.Second
+			select {
+			case <-doneCh:
+			case <-time.After(waitDur):
+			}
+		}
+		if idx < len(nodeIDs)-1 {
+			time.Sleep(2 * time.Second)
+		}
+	}
+}
+
+func (h *Hub) dispatchOne(batchID, nodeID string, cmd protocol.SpeedtestCommand) (string, error) {
+	h.mu.Lock()
+	ac, online := h.agents[nodeID]
+	if !online {
+		h.mu.Unlock()
+		return "", fmt.Errorf("节点离线")
+	}
+	if _, busy := h.running[nodeID]; busy {
+		h.mu.Unlock()
+		return "", fmt.Errorf("节点正在测速中")
+	}
+
+	taskID := "tsk_" + time.Now().Format("20060102_150405") + "_" + store.RandomHex(3)
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	nodeName := ac.NodeName
+	if n, err := h.store.GetNode(nodeID); err == nil && n != nil {
+		nodeName = n.Name
+		ac.NodeName = n.Name
+	}
+
+	doneCh := make(chan struct{})
+	active := &ActiveTask{
+		TaskID:      taskID,
+		BatchID:     batchID,
+		NodeID:      nodeID,
+		NodeName:    nodeName,
+		Engine:      cmd.Engine,
+		Interface:   cmd.Interface,
+		Phase:       "init",
+		ProgressPct: 2,
+		Message:     "指令已下发，等待节点启动测速...",
+		StartedAt:   now,
+		doneCh:      doneCh,
+	}
+	h.running[nodeID] = active
+	h.taskDone[taskID] = doneCh
+	h.mu.Unlock()
+
+	if err := h.store.CreateTask(store.TaskRecord{
+		ID:            taskID,
+		BatchID:       batchID,
+		NodeID:        nodeID,
+		Engine:        cmd.Engine,
+		InterfaceName: cmd.Interface,
+		ServerID:      cmd.ServerID,
+		Status:        protocol.TaskRunning,
+		CreatedAt:     now,
+		StartedAt:     now,
+	}); err != nil {
+		h.cleanupActiveTask(nodeID, taskID)
+		return "", fmt.Errorf("create task failed: %w", err)
+	}
+
+	frame, err := protocol.EncodeEnvelope(protocol.TypeSpeedtestStart, taskID, time.Now().Unix(), cmd)
+	if err != nil {
+		h.cleanupActiveTask(nodeID, taskID)
+		return "", err
+	}
+	if !ac.Send(frame) {
+		h.cleanupActiveTask(nodeID, taskID)
+		_ = h.store.UpdateTaskStatus(taskID, protocol.TaskFailed)
+		return "", fmt.Errorf("发送指令失败，节点通道阻塞")
+	}
+
+	h.BroadcastUI("speedtest.started", *active)
+
+	// Watchdog: release per-node lock if agent never replies within timeout+30s
+	go h.watchTaskTimeout(nodeID, taskID, doneCh, time.Duration(cmd.TimeoutSec+30)*time.Second)
+
+	return taskID, nil
+}
+
+func (h *Hub) watchTaskTimeout(nodeID, taskID string, doneCh chan struct{}, d time.Duration) {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-doneCh:
+		return
+	case <-timer.C:
+		h.mu.Lock()
+		t, ok := h.running[nodeID]
+		timedOut := ok && t.TaskID == taskID
+		if timedOut {
+			delete(h.running, nodeID)
+			delete(h.taskDone, taskID)
+			close(t.doneCh)
+		}
+		h.mu.Unlock()
+		if timedOut {
+			_, _, _ = h.store.SaveResult(nodeID, protocol.SpeedtestResult{
+				TaskID:   taskID,
+				Status:   protocol.TaskTimeout,
+				Engine:   t.Engine,
+				ErrorMsg: "等待节点回传超时",
+				TestedAt: time.Now().UTC().Format(time.RFC3339),
+			})
+			h.BroadcastUI("speedtest.failed", map[string]any{
+				"task_id": taskID,
+				"node_id": nodeID,
+				"error":   "等待节点回传超时",
+			})
+		}
+	}
+}
+
+func (h *Hub) cleanupActiveTask(nodeID, taskID string) {
+	h.mu.Lock()
+	if t, ok := h.running[nodeID]; ok && t.TaskID == taskID {
+		delete(h.running, nodeID)
+		delete(h.taskDone, taskID)
+		close(t.doneCh)
+	}
+	h.mu.Unlock()
+}
+
+// SubscribeSSE registers a browser SSE listener channel.
+func (h *Hub) SubscribeSSE() chan []byte {
+	ch := make(chan []byte, 32)
+	h.mu.Lock()
+	h.sseClients[ch] = struct{}{}
+	h.mu.Unlock()
+	return ch
+}
+
+// UnsubscribeSSE removes a browser SSE listener channel.
+func (h *Hub) UnsubscribeSSE(ch chan []byte) {
+	h.mu.Lock()
+	if _, ok := h.sseClients[ch]; ok {
+		delete(h.sseClients, ch)
+		close(ch)
+	}
+	h.mu.Unlock()
+}
+
+// BroadcastUI fans out an event to all connected admin Web UI tabs.
+func (h *Hub) BroadcastUI(event string, data any) {
+	payload, err := json.Marshal(protocol.UIEvent{Event: event, Data: data})
+	if err != nil {
+		return
+	}
+	h.mu.RLock()
+	for ch := range h.sseClients {
+		select {
+		case ch <- payload:
+		default:
+			// Drop slow client message to avoid blocking hub
+		}
+	}
+	h.mu.RUnlock()
+}

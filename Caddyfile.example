@@ -1,0 +1,7 @@
+# 将下方域名替换为你解析到公网 VPS 的域名，并重命名为 Caddyfile
+speed.example.com {
+    reverse_proxy speedhub:8080 {
+        # 确保 SSE 实时测速进度流不被缓冲
+        flush_interval -1
+    }
+}

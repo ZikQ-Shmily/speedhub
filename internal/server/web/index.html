@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SpeedHub — 多节点测速管理端 (Linux / OpenWrt)</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <!-- Login View -->
+  <div id="login-view" class="login-screen hidden">
+    <div class="login-card">
+      <div class="brand-row">
+        <div class="brand-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/>
+            <circle cx="12" cy="12" r="3"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">SpeedHub</div>
+          <div class="brand-sub">Linux / OpenWrt 多节点测速管理端</div>
+        </div>
+      </div>
+
+      <form id="login-form" class="form-stack">
+        <div class="field">
+          <label for="login-user">管理员账号</label>
+          <input id="login-user" type="text" autocomplete="username" value="admin" required />
+        </div>
+        <div class="field">
+          <label for="login-pass">密码</label>
+          <input id="login-pass" type="password" autocomplete="current-password" placeholder="请输入 ADMIN_PASS" required />
+        </div>
+        <div id="login-error" class="error-banner hidden"></div>
+        <button id="login-submit" type="submit" class="btn btn-primary btn-full">登录管理端</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- App Shell -->
+  <div id="app-view" class="app-shell hidden">
+    <aside class="sidebar">
+      <div class="sidebar-top">
+        <div class="brand-row">
+          <div class="brand-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/>
+              <circle cx="12" cy="12" r="3"/>
+            </svg>
+          </div>
+          <div class="min-w-0">
+            <div class="brand-title">SpeedHub</div>
+            <div class="brand-sub">Linux / OpenWrt 测速调度</div>
+          </div>
+        </div>
+        <nav id="desktop-nav" class="nav-list"></nav>
+      </div>
+
+      <div class="sidebar-card">
+        <div class="sidebar-card-row">
+          <span class="muted">实时通道</span>
+          <span id="sse-indicator" class="status-inline ok"><span class="dot pulse"></span>SSE 已连接</span>
+        </div>
+        <div class="sidebar-card-row">
+          <span class="muted">在线节点</span>
+          <span id="sidebar-online-count" class="mono">0 / 0</span>
+        </div>
+        <div class="sidebar-card-row">
+          <span class="muted">测速引擎</span>
+          <span class="mono">Ookla / Direct</span>
+        </div>
+        <div class="sidebar-actions">
+          <button id="theme-toggle-btn" type="button" class="btn btn-ghost btn-sm">切换主题</button>
+          <button id="logout-btn" type="button" class="btn btn-ghost btn-sm">退出</button>
+        </div>
+      </div>
+    </aside>
+
+    <div class="main-column">
+      <header class="topbar">
+        <div class="topbar-row">
+          <div class="min-w-0">
+            <h1 id="page-title" class="page-title">总览大盘</h1>
+            <p id="page-subtitle" class="page-subtitle">实时监控已接入的 Linux / OpenWrt 节点状态、发起测速并分析回传数据</p>
+          </div>
+          <div class="topbar-actions">
+            <button id="btn-open-dispatch" type="button" class="btn btn-primary">
+              <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+              <span>发起测速</span>
+            </button>
+            <button id="btn-refresh" type="button" class="btn btn-secondary" title="刷新数据">刷新</button>
+            <button id="mobile-logout-btn" type="button" class="btn btn-ghost mobile-only">退出</button>
+          </div>
+        </div>
+        <nav id="mobile-nav" class="mobile-nav"></nav>
+      </header>
+
+      <!-- Live Speedtest Progress Banner -->
+      <div id="live-runner" class="live-runner hidden"></div>
+
+      <!-- Tab Content -->
+      <main id="main-content" class="content-area"></main>
+    </div>
+  </div>
+
+  <!-- Speedtest Dispatch Modal -->
+  <div id="dispatch-modal" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h2 class="modal-title">下发节点测速指令</h2>
+        <button type="button" class="icon-close" data-close="dispatch-modal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="field">
+          <div class="field-row">
+            <label>选择目标节点（仅显示在线）</label>
+            <button id="btn-modal-toggle-all" type="button" class="link-btn">全选 / 反选</button>
+          </div>
+          <div id="modal-node-list" class="node-pick-grid"></div>
+        </div>
+
+        <div class="grid-2">
+          <div class="field">
+            <label for="modal-engine">测速引擎</label>
+            <select id="modal-engine">
+              <option value="ookla">Ookla Speedtest（公网宽带，推荐）</option>
+              <option value="http_direct">VPS 管理端直连测速（测到 VPS 吞吐）</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="modal-strategy">调度方式</label>
+            <select id="modal-strategy">
+              <option value="parallel">并行执行（同时开测）</option>
+              <option value="staggered">错峰串行（逐台轮测）</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="field">
+            <label for="modal-interface">指定出口网卡（可选，多网卡/多 WAN 适用）</label>
+            <input id="modal-interface" type="text" placeholder="留空自动选择，如 eth0 / ens3 / pppoe-wan" />
+          </div>
+          <div class="field">
+            <label for="modal-server-id">指定 Ookla 测速点 ID（可选）</label>
+            <input id="modal-server-id" type="text" inputmode="numeric" placeholder="留空自动匹配最近节点，如 3633" />
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-close="dispatch-modal">取消</button>
+        <button id="btn-confirm-dispatch" type="button" class="btn btn-primary">立即下发指令</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Detail / JSON / Edit Modal -->
+  <div id="detail-modal" class="modal-backdrop hidden">
+    <div class="modal-box modal-lg">
+      <div class="modal-header">
+        <h2 id="detail-modal-title" class="modal-title">详情</h2>
+        <button type="button" class="icon-close" data-close="detail-modal">✕</button>
+      </div>
+      <div id="detail-modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Toast Stack -->
+  <div id="toast-stack" class="toast-stack"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

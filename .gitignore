@@ -1,0 +1,10 @@
+.env
+Caddyfile
+data/
+caddy_data/
+caddy_config/
+dist/
+*.db
+*.db-wal
+*.db-shm
+.DS_Store
