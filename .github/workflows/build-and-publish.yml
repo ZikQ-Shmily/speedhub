@@ -95,7 +95,7 @@ jobs:
           build-args: |
             VERSION=${{ steps.ver.outputs.version }}
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-to: type=gha,mode=max,ignore-error=true
 
   release-agents:
     name: Publish Linux / OpenWrt Agent Release Binaries

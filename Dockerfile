@@ -4,7 +4,6 @@ FROM --platform=$BUILDPLATFORM golang:1.24-alpine AS builder
 
 ARG TARGETOS=linux
 ARG TARGETARCH
-ARG VERSION=dev
 
 WORKDIR /src
 
@@ -14,6 +13,8 @@ COPY internal ./internal
 
 # Resolve go.sum cleanly inside CI/Docker builder (no local Go toolchain required)
 RUN go mod tidy && go mod download
+
+ARG VERSION=dev
 
 # 1. Build Management Server binary for target Docker platform (amd64 / arm64)
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
