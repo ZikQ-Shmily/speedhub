@@ -225,8 +225,8 @@ func isMainlandProCode(code string) bool {
 	return n >= 110000 && n <= 659999
 }
 
-// FormatRegion produces a concise Chinese region label with specific city/county included,
-// e.g. "中国 · 湖南 长沙", "中国台湾 · 彰化", "中国台湾 · 台北", "中国香港 · 葵涌".
+// FormatRegion produces a concise Chinese region label with unified " · " separators,
+// e.g. "中国 · 湖南 · 长沙", "中国 · 台湾 · 彰化", "中国 · 台湾 · 台北", "中国 · 香港 · 葵涌".
 func FormatRegion(country, province, city string) string {
 	country = strings.TrimSpace(country)
 	province = strings.TrimSpace(province)
@@ -238,27 +238,27 @@ func FormatRegion(country, province, city string) string {
 	if strings.Contains(lowAll, "taiwan") || containsAny(country+province, "台湾", "台灣", "臺灣") {
 		sub := pickSpecificSubRegion(province, city, true, "taiwan", "台湾", "台灣", "臺灣")
 		if sub != "" {
-			return "中国台湾 · " + sub
+			return "中国 · 台湾 · " + sub
 		}
-		return "中国台湾"
+		return "中国 · 台湾"
 	}
 
 	// Hong Kong
 	if strings.Contains(lowAll, "hong kong") || strings.Contains(country, "香港") || strings.Contains(province, "香港") {
 		sub := pickSpecificSubRegion(province, city, false, "hong kong", "香港")
 		if sub != "" {
-			return "中国香港 · " + sub
+			return "中国 · 香港 · " + sub
 		}
-		return "中国香港"
+		return "中国 · 香港"
 	}
 
 	// Macao
 	if strings.Contains(lowAll, "macao") || strings.Contains(lowAll, "macau") || strings.Contains(country, "澳门") || strings.Contains(country, "澳門") {
 		sub := pickSpecificSubRegion(province, city, false, "macao", "macau", "澳门", "澳門")
 		if sub != "" {
-			return "中国澳门 · " + sub
+			return "中国 · 澳门 · " + sub
 		}
-		return "中国澳门"
+		return "中国 · 澳门"
 	}
 
 	// Mainland China
@@ -274,7 +274,7 @@ func FormatRegion(country, province, city string) string {
 		if city == "" || strings.EqualFold(province, city) {
 			return "中国 · " + province
 		}
-		return "中国 · " + province + " " + city
+		return "中国 · " + province + " · " + city
 	}
 
 	if country == "" {
