@@ -28,20 +28,61 @@ func TestClassifyISP(t *testing.T) {
 	}
 }
 
+func TestClassifyMainlandPConlineISP(t *testing.T) {
+	cases := []struct {
+		addr     string
+		wantName string
+		wantCode string
+	}{
+		{"湖南省长沙市 电信", "中国电信", "ct"},
+		{"北京市 联通DNS服务器", "中国联通", "cu"},
+		{"广东省深圳市 移动", "中国移动", "cm"},
+		{"浙江省杭州市 阿里云", "阿里云", "os"},
+	}
+	for _, tc := range cases {
+		gotName, gotCode := classifyMainlandPConlineISP(tc.addr)
+		if gotName != tc.wantName || gotCode != tc.wantCode {
+			t.Fatalf("classifyMainlandPConlineISP(%q) = (%q, %q), want (%q, %q)", tc.addr, gotName, gotCode, tc.wantName, tc.wantCode)
+		}
+	}
+}
+
+func TestMainlandProCode(t *testing.T) {
+	if !isMainlandProCode("430000") || !isMainlandProCode("110000") || !isMainlandProCode("440000") {
+		t.Fatal("expected Mainland province codes to match")
+	}
+	if isMainlandProCode("710000") || isMainlandProCode("810000") || isMainlandProCode("820000") || isMainlandProCode("999999") || isMainlandProCode("0") {
+		t.Fatal("Taiwan/HK/Macao/Overseas codes must not be treated as Mainland")
+	}
+}
+
 func TestFormatRegionAndPublicIP(t *testing.T) {
-	if r := FormatRegion("中国", "湖南省", "长沙市"); r != "中国 · 湖南 长沙" {
-		t.Fatalf("unexpected CN region: %q", r)
+	cases := []struct {
+		country  string
+		province string
+		city     string
+		want     string
+	}{
+		{"中国", "湖南省", "长沙市", "中国 · 湖南 长沙"},
+		{"中国", "北京市", "北京市", "中国 · 北京"},
+		{"台湾", "彰化县", "大村", "中国台湾 · 彰化"},
+		{"台湾", "臺灣省 or 台灣省", "台北市", "中国台湾 · 台北"},
+		{"台湾", "", "", "中国台湾"},
+		{"香港", "葵青区", "葵涌", "中国香港 · 葵涌"},
+		{"Hong Kong", "Hong Kong", "Central", "中国香港 · Central"},
+		{"Hong Kong", "Hong Kong", "Hong Kong", "中国香港"},
+		{"日本", "东京都", "东京", "日本 · 东京"},
 	}
-	if r := FormatRegion("中国", "北京市", "北京市"); r != "中国 · 北京" {
-		t.Fatalf("unexpected BJ region: %q", r)
+	for _, tc := range cases {
+		if got := FormatRegion(tc.country, tc.province, tc.city); got != tc.want {
+			t.Fatalf("FormatRegion(%q, %q, %q) = %q, want %q", tc.country, tc.province, tc.city, got, tc.want)
+		}
 	}
-	if r := FormatRegion("Hong Kong", "Hong Kong", "Central"); r != "中国香港" {
-		t.Fatalf("unexpected HK region: %q", r)
-	}
+
 	if IsPublicIP("10.10.10.11") || IsPublicIP("192.168.1.1") || IsPublicIP("198.18.0.1") || IsPublicIP("100.64.1.2") {
 		t.Fatal("private/fake IPs must not be treated as public")
 	}
-	if !IsPublicIP("113.246.82.194") {
-		t.Fatal("expected public IP to be accepted")
+	if !IsPublicIP("118.249.40.184") || !IsPublicIP("125.230.69.233") {
+		t.Fatal("expected public IPs to be accepted")
 	}
 }
