@@ -288,9 +288,15 @@ input:focus, select:focus { border-color: var(--primary); }
 .search-input { max-width: 240px; }
 .filter-pills { display: flex; gap: 6px; overflow-x: auto; white-space: nowrap; }
 .table-wrap { width: 100%; overflow-x: auto; }
-table { width: 100%; border-collapse: collapse; font-size: 12px; min-width: 1020px; }
+table { width: 100%; border-collapse: collapse; font-size: 12px; min-width: 1040px; }
 thead th { text-align: left; padding: 10px 14px; background: var(--content); color: var(--muted); font-weight: 600; border-bottom: 1px solid var(--border); white-space: nowrap; }
 tbody td { padding: 12px 14px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+.col-check { width: 72px; white-space: nowrap; }
+.th-check-all { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; color: var(--muted); font-weight: 600; }
+.th-check-all:hover { color: var(--fg); }
+.col-check input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var(--primary); cursor: pointer; vertical-align: middle; }
+.col-check input[type="checkbox"]:disabled { cursor: not-allowed; opacity: 0.45; }
+tbody tr.row-selected { background: color-mix(in srgb, var(--primary) 6%, transparent); }
 tbody tr:last-child td { border-bottom: none; }
 tbody tr:hover { background: color-mix(in srgb, var(--accent) 65%, transparent); }
 .text-right { text-align: right; }

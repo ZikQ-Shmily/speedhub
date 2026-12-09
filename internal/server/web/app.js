@@ -869,9 +869,9 @@
     if (el) el.innerHTML = buildCarrierCardsHtml();
   }
 
-  function buildNodesRowsHtml() {
+  function getFilteredNodes() {
     const q = state.nodeSearch.trim().toLowerCase();
-    const list = state.nodes.filter(n => {
+    return state.nodes.filter(n => {
       const okGroup = state.nodeGroupFilter === 'all' || n.group_name === state.nodeGroupFilter;
       const okOS = state.nodeOSFilter === 'all' || (n.os_type || 'linux') === state.nodeOSFilter;
       const nodeISPCode = (n.public_ip || n.public_isp || n.public_isp_code) ? inferISPCode(n.public_isp, n.public_isp_code) : '';
@@ -881,6 +881,26 @@
       const okSearch = !q || hay.includes(q);
       return okGroup && okOS && okISP && okSearch;
     });
+  }
+
+  function syncSelectAllCheckbox() {
+    const cb = document.getElementById('nodes-select-all');
+    if (!cb) return;
+    const onlineVisible = getFilteredNodes().filter(n => n.status === 'online');
+    if (onlineVisible.length === 0) {
+      cb.checked = false;
+      cb.indeterminate = false;
+      cb.disabled = true;
+      return;
+    }
+    const selectedVisible = onlineVisible.filter(n => state.selectedNodeIds.has(n.id)).length;
+    cb.disabled = false;
+    cb.checked = selectedVisible === onlineVisible.length;
+    cb.indeterminate = selectedVisible > 0 && selectedVisible < onlineVisible.length;
+  }
+
+  function buildNodesRowsHtml() {
+    const list = getFilteredNodes();
 
     if (list.length === 0) {
       return '<tr><td colspan="7" style="text-align:center;padding:34px;color:var(--muted)">暂无匹配的节点</td></tr>';
@@ -888,11 +908,11 @@
 
     return list.map(n => {
       const busy = isNodeTesting(n.id);
-      const checked = state.selectedNodeIds.has(n.id);
+      const checked = n.status === 'online' && state.selectedNodeIds.has(n.id);
       const r = n.latest_result;
       return `
-        <tr>
-          <td><input type="checkbox" ${checked ? 'checked' : ''} ${n.status !== 'online' ? 'disabled' : ''} data-select-node="${esc(n.id)}" /></td>
+        <tr class="${checked ? 'row-selected' : ''}">
+          <td class="col-check"><input type="checkbox" ${checked ? 'checked' : ''} ${n.status !== 'online' ? 'disabled' : ''} data-select-node="${esc(n.id)}" aria-label="选择节点 ${esc(n.name)}" /></td>
           <td>
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
               <button type="button" class="link-btn" style="color:var(--fg);font-weight:700;font-size:13px" data-detail-node="${esc(n.id)}">${esc(n.name)}</button>
@@ -932,12 +952,15 @@
     const tb = document.getElementById('nodes-tbody');
     if (tb) tb.innerHTML = buildNodesRowsHtml();
     const selEl = document.getElementById('nodes-selected-count');
+    const clearBtn = document.getElementById('btn-clear-selected');
     const batchBtn = document.getElementById('btn-batch-selected');
     const batchUpdBtn = document.getElementById('btn-batch-update');
     const cnt = [...state.selectedNodeIds].filter(id => state.nodes.some(n => n.id === id && n.status === 'online')).length;
     if (selEl) selEl.textContent = String(cnt);
+    if (clearBtn) clearBtn.classList.toggle('hidden', cnt === 0);
     if (batchBtn) batchBtn.disabled = cnt === 0;
     if (batchUpdBtn) batchUpdBtn.disabled = cnt === 0;
+    syncSelectAllCheckbox();
   }
 
   function renderNodes() {
@@ -980,6 +1003,7 @@
           </div>
           <div style="display:flex;align-items:center;gap:8px;font-size:12px;flex-wrap:wrap">
             <span class="muted">已选 <strong id="nodes-selected-count" style="color:var(--fg)">${selCount}</strong> 台在线节点</span>
+            <button id="btn-clear-selected" type="button" class="link-btn ${selCount === 0 ? 'hidden' : ''}">清空</button>
             <button id="btn-batch-update" type="button" class="btn btn-secondary" ${selCount === 0 ? 'disabled' : ''}>批量更新 Agent</button>
             <button id="btn-batch-selected" type="button" class="btn btn-primary" ${selCount === 0 ? 'disabled' : ''}>批量发起测速</button>
           </div>
@@ -988,7 +1012,12 @@
           <table>
             <thead>
               <tr>
-                <th style="width:40px">选</th>
+                <th class="col-check">
+                  <label class="th-check-all" title="全选 / 取消全选当前列表在线节点">
+                    <input id="nodes-select-all" type="checkbox" />
+                    <span>全选</span>
+                  </label>
+                </th>
                 <th>节点名称 / 系统</th>
                 <th>
                   <div class="egress-header-grid">
@@ -1189,7 +1218,10 @@ rm -f /etc/init.d/speedhub-agent /usr/bin/speedhub-agent /etc/config/speedhub-ag
   function renderMain() {
     const el = document.getElementById('main-content');
     if (state.activeTab === 'overview') el.innerHTML = renderOverview();
-    else if (state.activeTab === 'nodes') el.innerHTML = renderNodes();
+    else if (state.activeTab === 'nodes') {
+      el.innerHTML = renderNodes();
+      syncSelectAllCheckbox();
+    }
     else if (state.activeTab === 'results') el.innerHTML = renderResults();
     else if (state.activeTab === 'deploy') el.innerHTML = renderDeploy();
   }
@@ -1544,6 +1576,12 @@ rm -f /etc/init.d/speedhub-agent /usr/bin/speedhub-agent /etc/config/speedhub-ag
         return;
       }
 
+      if (e.target.closest('#btn-clear-selected')) {
+        state.selectedNodeIds.clear();
+        updateNodesTableBody();
+        return;
+      }
+
       const batchBtn = e.target.closest('#btn-batch-selected');
       if (batchBtn && !batchBtn.disabled) {
         openDispatchModal([...state.selectedNodeIds]);
@@ -1587,6 +1625,16 @@ rm -f /etc/init.d/speedhub-agent /usr/bin/speedhub-agent /etc/config/speedhub-ag
       if (target.id === 'result-node-select') {
         state.resultNodeFilter = target.value;
         renderMain();
+        return;
+      }
+      if (target.id === 'nodes-select-all') {
+        const onlineVisible = getFilteredNodes().filter(n => n.status === 'online');
+        if (target.checked) {
+          onlineVisible.forEach(n => state.selectedNodeIds.add(n.id));
+        } else {
+          onlineVisible.forEach(n => state.selectedNodeIds.delete(n.id));
+        }
+        updateNodesTableBody();
         return;
       }
       if (target.matches('[data-select-node]')) {
