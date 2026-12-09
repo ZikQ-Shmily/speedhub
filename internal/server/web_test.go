@@ -46,6 +46,13 @@ func TestWebFileServerAssetVersioningAndHeaders(t *testing.T) {
 		"/assets/" + ver + "/favicon.svg",
 		"/assets/" + ver + "/icons/isp-ct.png",
 		"/assets/" + ver + "/icons/isp-os.svg",
+		"/assets/" + ver + "/icons/isp-cht.png",
+		"/assets/" + ver + "/icons/isp-singtel.png",
+		"/assets/" + ver + "/icons/isp-verizon.png",
+		"/assets/" + ver + "/icons/isp-orange.png",
+		"/assets/" + ver + "/icons/isp-telstra.png",
+		"/assets/" + ver + "/icons/isp-att.png",
+		"/assets/" + ver + "/icons/isp-ntt.png",
 	} {
 		reqAsset := httptest.NewRequest(http.MethodGet, path, nil)
 		recAsset := httptest.NewRecorder()

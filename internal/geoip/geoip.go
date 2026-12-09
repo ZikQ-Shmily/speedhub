@@ -79,7 +79,7 @@ func IsPublicIP(ipStr string) bool {
 func ClassifyISP(rawISP, rawAS string) (string, string) {
 	combined := strings.ToLower(strings.TrimSpace(rawISP + " " + rawAS))
 
-	// Explicit well-known Taiwan / HK carriers (must run before generic checks)
+	// Explicit well-known Taiwan / HK / Global major carriers (must run before generic checks)
 	switch {
 	case hasASN(combined, "3462") || containsAny(combined, "chunghwa", "hinet", "中华电信", "中華電信"):
 		return "中华电信 HiNet", "os"
@@ -91,6 +91,18 @@ func ClassifyISP(rawISP, rawAS string) (string, string) {
 		return "香港电讯 HKT", "os"
 	case hasASN(combined, "9269") || containsAny(combined, "hong kong broadband", "hkbn", "香港宽频"):
 		return "香港宽频 HKBN", "os"
+	case hasASN(combined, "7473", "3758", "9506") || containsAny(combined, "singtel", "singapore telecom"):
+		return "Singtel", "os"
+	case hasASN(combined, "701", "702", "703", "22394") || containsAny(combined, "verizon"):
+		return "Verizon", "os"
+	case hasASN(combined, "5511", "3215") || containsAny(combined, "orange s.a", "orange france", "orange polska", "orange espagne", "france telecom") || hasWord(combined, "orange"):
+		return "Orange", "os"
+	case hasASN(combined, "1221", "4637") || containsAny(combined, "telstra"):
+		return "Telstra", "os"
+	case hasASN(combined, "7018", "20057", "2685") || containsAny(combined, "at&t", "att services", "att mobility", "att corp"):
+		return "AT&T", "os"
+	case hasASN(combined, "2914", "4713", "9607", "4716") || containsAny(combined, "nippon telegraph", "ntt communications", "ntt america", "ntt east", "ntt west", "ntt docomo") || hasWord(combined, "ntt"):
+		return "NTT", "os"
 	}
 
 	// Strict Mainland China Big 3 matching (never match bare "telecom" / "电信" / "mobile" / "移动")
@@ -204,6 +216,24 @@ func isASCIIDigit(b byte) bool {
 
 func isASCIIAlphaNum(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || isASCIIDigit(b)
+}
+
+func hasWord(s, word string) bool {
+	idx := 0
+	for {
+		pos := strings.Index(s[idx:], word)
+		if pos < 0 {
+			return false
+		}
+		start := idx + pos
+		end := start + len(word)
+		prevOK := start == 0 || !isASCIIAlphaNum(s[start-1])
+		nextOK := end == len(s) || !isASCIIAlphaNum(s[end])
+		if prevOK && nextOK {
+			return true
+		}
+		idx = end
+	}
 }
 
 func containsAny(s string, subs ...string) bool {

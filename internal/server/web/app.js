@@ -50,6 +50,16 @@
     os: { name: '海外 / 云商', icon: `${assetPrefix}/icons/isp-os.svg`, cls: 'isp-os', activeCls: 'active-os' }
   };
 
+  const carrierBrandIcons = {
+    cht:     { icon: `${assetPrefix}/icons/isp-cht.png`,     cls: 'isp-cht',     imgCls: 'isp-icon isp-icon-lift',          w: 15, h: 15 },
+    singtel: { icon: `${assetPrefix}/icons/isp-singtel.png`, cls: 'isp-singtel', imgCls: 'isp-icon-wide isp-icon-darkchip', w: 25, h: 15 },
+    verizon: { icon: `${assetPrefix}/icons/isp-verizon.png`, cls: 'isp-verizon', imgCls: 'isp-icon-wide isp-icon-darkchip', w: 54, h: 14 },
+    orange:  { icon: `${assetPrefix}/icons/isp-orange.png`,  cls: 'isp-orange',  imgCls: 'isp-icon',                        w: 15, h: 15 },
+    telstra: { icon: `${assetPrefix}/icons/isp-telstra.png`, cls: 'isp-telstra', imgCls: 'isp-icon isp-icon-lift',          w: 15, h: 15 },
+    att:     { icon: `${assetPrefix}/icons/isp-att.png`,     cls: 'isp-att',     imgCls: 'isp-icon',                        w: 15, h: 15 },
+    ntt:     { icon: `${assetPrefix}/icons/isp-ntt.png`,     cls: 'isp-ntt',     imgCls: 'isp-icon isp-icon-lift',          w: 15, h: 15 }
+  };
+
   const chartColors = ['var(--chart-1)', 'var(--chart-2)', 'var(--chart-3)', 'var(--chart-4)', 'var(--chart-5)', 'var(--chart-6)'];
 
   // ========================
@@ -111,11 +121,26 @@
     return 'os';
   }
 
+  function resolveISPVisual(ispName, ispCode) {
+    const s = (ispName || '').toLowerCase();
+    if (s.includes('中华电信') || s.includes('chunghwa') || s.includes('hinet')) return carrierBrandIcons.cht;
+    if (s.includes('singtel') || s.includes('singapore telecom')) return carrierBrandIcons.singtel;
+    if (s.includes('verizon')) return carrierBrandIcons.verizon;
+    if (/\borange\b/.test(s) || s.includes('france telecom')) return carrierBrandIcons.orange;
+    if (s.includes('telstra')) return carrierBrandIcons.telstra;
+    if (s.includes('at&t') || s.includes('att services') || s.includes('att mobility')) return carrierBrandIcons.att;
+    if (/\bntt\b/.test(s) || s.includes('nippon telegraph')) return carrierBrandIcons.ntt;
+    const code = inferISPCode(ispName, ispCode);
+    const meta = carrierMeta[code] || carrierMeta.os;
+    return { icon: meta.icon, cls: meta.cls, imgCls: 'isp-icon', w: 15, h: 15 };
+  }
+
   function ispBadgeHtml(ispName, ispCode) {
     const code = inferISPCode(ispName, ispCode);
     const meta = carrierMeta[code] || carrierMeta.os;
+    const vis = resolveISPVisual(ispName, ispCode);
     const label = (ispName || '').trim() || meta.name;
-    return `<span class="isp-badge ${meta.cls}"><img src="${meta.icon}" alt="${esc(label)}" class="isp-icon" width="15" height="15" /><span>${esc(label)}</span></span>`;
+    return `<span class="isp-badge ${vis.cls}"><img src="${vis.icon}" alt="${esc(label)}" class="${vis.imgCls}" width="${vis.w}" height="${vis.h}" /><span>${esc(label)}</span></span>`;
   }
 
   function findIfaceByPublicIP(node, ip) {
@@ -124,7 +149,7 @@
     return hit ? hit.name : '';
   }
 
-  function renderEgressBlockHtml(node) {
+  function renderEgressBlockHtml(node, tableMode) {
     const hasPub = Boolean(node.public_ip);
     const hasProxy = Boolean(node.proxy_ip && node.proxy_ip !== node.public_ip);
     if (!hasPub) {
@@ -134,24 +159,27 @@
     const proxyIface = findIfaceByPublicIP(node, node.proxy_ip);
     const directLabel = pubIface || '直连';
     const proxyLabel = proxyIface || '代理';
+    const rowCls = tableMode ? 'egress-row-grid' : 'egress-row';
+    const showDirectTag = tableMode || hasProxy || Boolean(pubIface);
+
     const directRow = `
-      <div class="egress-row">
-        ${hasProxy || pubIface ? `<span class="tag mono">${esc(directLabel)}</span>` : ''}
-        <button type="button" class="ip-btn mono" data-copy-ip="${esc(node.public_ip)}" title="点击复制出口 IP">${esc(node.public_ip)}</button>
-        ${node.public_region ? `<span class="muted">${esc(node.public_region)}</span>` : ''}
-        ${node.public_isp || node.public_isp_code ? ispBadgeHtml(node.public_isp, node.public_isp_code) : ''}
+      <div class="${rowCls}">
+        ${showDirectTag ? `<span class="tag mono egress-iface" title="${esc(directLabel)}">${esc(directLabel)}</span>` : ''}
+        <button type="button" class="ip-btn mono egress-ip" data-copy-ip="${esc(node.public_ip)}" title="点击复制出口 IP">${esc(node.public_ip)}</button>
+        <span class="muted egress-region" title="${esc(node.public_region || '')}">${esc(node.public_region || '-')}</span>
+        <span class="egress-isp">${node.public_isp || node.public_isp_code ? ispBadgeHtml(node.public_isp, node.public_isp_code) : ''}</span>
       </div>
     `;
-    if (!hasProxy) return directRow;
+    if (!hasProxy) return `<div class="egress-stack">${directRow}</div>`;
     const proxyRow = `
-      <div class="egress-row egress-row-proxy">
-        <span class="tag-warn mono">${esc(proxyLabel)}</span>
-        <button type="button" class="ip-btn mono" data-copy-ip="${esc(node.proxy_ip)}" title="点击复制代理出口 IP">${esc(node.proxy_ip)}</button>
-        ${node.proxy_region ? `<span class="muted">${esc(node.proxy_region)}</span>` : ''}
-        ${node.proxy_isp || node.proxy_isp_code ? ispBadgeHtml(node.proxy_isp, node.proxy_isp_code) : ''}
+      <div class="${rowCls} egress-row-proxy">
+        <span class="tag-warn mono egress-iface" title="${esc(proxyLabel)}">${esc(proxyLabel)}</span>
+        <button type="button" class="ip-btn mono egress-ip" data-copy-ip="${esc(node.proxy_ip)}" title="点击复制代理出口 IP">${esc(node.proxy_ip)}</button>
+        <span class="muted egress-region" title="${esc(node.proxy_region || '')}">${esc(node.proxy_region || '-')}</span>
+        <span class="egress-isp">${node.proxy_isp || node.proxy_isp_code ? ispBadgeHtml(node.proxy_isp, node.proxy_isp_code) : ''}</span>
       </div>
     `;
-    return directRow + proxyRow;
+    return `<div class="egress-stack">${directRow}${proxyRow}</div>`;
   }
 
   function renderInterfacesCellHtml(node) {
@@ -163,7 +191,7 @@
       <div class="iface-list">
         ${ifaces.map(i => `
           <div class="iface-row">
-            <span class="tag mono">${esc(i.name)}</span>
+            <span class="tag mono egress-iface" title="${esc(i.name)}">${esc(i.name)}</span>
             <span class="mono muted">${esc(i.ip || '-')}</span>
           </div>
         `).join('')}
@@ -875,7 +903,7 @@
             <div class="muted" style="margin-top:3px">${esc(cleanOSLabel(n.os_info, n.os_type))} · <span class="mono">${esc(n.arch || '-')}</span></div>
           </td>
           <td>
-            ${renderEgressBlockHtml(n)}
+            ${renderEgressBlockHtml(n, true)}
           </td>
           <td>
             ${renderInterfacesCellHtml(n)}
@@ -962,8 +990,20 @@
               <tr>
                 <th style="width:40px">选</th>
                 <th>节点名称 / 系统</th>
-                <th>公网出口 IP · 地区 · 运营商</th>
-                <th>内网 IP / 网卡</th>
+                <th>
+                  <div class="egress-header-grid">
+                    <span>出口网卡</span>
+                    <span>公网出口 IP</span>
+                    <span>归属地区</span>
+                    <span>运营商</span>
+                  </div>
+                </th>
+                <th>
+                  <div class="iface-header-grid">
+                    <span>网卡</span>
+                    <span>内网 IP</span>
+                  </div>
+                </th>
                 <th>最近测速 (↓ / ↑ / Ping)</th>
                 <th>状态 / 负载</th>
                 <th class="text-right">操作</th>
