@@ -13,7 +13,12 @@ func TestClassifyISP(t *testing.T) {
 		{"China Telecom", "", "中国电信", "ct"},
 		{"China Mobile Communications Corporation", "AS9808 CMNET", "中国移动", "cm"},
 		{"China Unicom Beijing Province Network", "AS4808", "中国联通", "cu"},
+		{"Chunghwa Telecom Co., Ltd.", "AS3462 Data Communication Business Group", "中华电信 HiNet", "os"},
+		{"Taiwan Mobile Co., Ltd.", "AS24158", "台湾大哥大", "os"},
+		{"Korea Telecom", "AS4766", "Korea Telecom", "os"},
+		{"T-Mobile USA, Inc.", "AS21928", "T-Mobile USA", "os"},
 		{"Cloudflare, Inc.", "AS13335 Cloudflare", "Cloudflare", "os"},
+		{"Some Carrier", "AS41340", "Some Carrier", "os"},
 	}
 	for _, tc := range cases {
 		gotName, gotCode := ClassifyISP(tc.rawISP, tc.rawAS)

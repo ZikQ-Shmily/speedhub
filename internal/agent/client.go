@@ -157,9 +157,14 @@ func Enroll(configPath, serverURL, token, name, groupName string) error {
 		wanIP = ifaces[0].IP
 	}
 	_, hasOokla := DetectOokla()
-	probeCtx, probeCancel := context.WithTimeout(context.Background(), 6*time.Second)
-	directIP := ProbeDirectPublicIP(probeCtx)
+	probeCtx, probeCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	egress := ProbeAllEgress(probeCtx, ifaces)
 	probeCancel()
+	for i := range ifaces {
+		if pub := egress.IfacePublicIPs[ifaces[i].Name]; pub != "" {
+			ifaces[i].PublicIP = pub
+		}
+	}
 
 	reqBody := protocol.RegisterRequest{
 		EnrollmentToken: token,
@@ -174,7 +179,8 @@ func Enroll(configPath, serverURL, token, name, groupName string) error {
 		AgentSHA256:     SelfSHA256(),
 		HasOokla:        hasOokla,
 		WanIP:           wanIP,
-		DirectIP:        directIP,
+		DirectIP:        egress.DirectIP,
+		ProxyIP:         egress.ProxyIP,
 		Interfaces:      ifaces,
 	}
 	raw, _ := json.Marshal(reqBody)
@@ -218,9 +224,11 @@ type Client struct {
 	writeMu sync.Mutex
 	conn    *websocket.Conn
 
-	ipMu       sync.RWMutex
-	directIP   string
-	directIPAt time.Time
+	ipMu           sync.RWMutex
+	directIP       string
+	proxyIP        string
+	ifacePublicIPs map[string]string
+	directIPAt     time.Time
 
 	testMu  sync.Mutex
 	testing bool
@@ -383,26 +391,41 @@ func (c *Client) sendEnvelope(msgType, taskID string, payload any) error {
 	return c.conn.WriteMessage(websocket.TextMessage, frame)
 }
 
-func (c *Client) getCachedDirectIP() string {
+func (c *Client) getCachedEgress() (string, string, map[string]string) {
 	c.ipMu.RLock()
 	defer c.ipMu.RUnlock()
-	return c.directIP
+	copied := make(map[string]string, len(c.ifacePublicIPs))
+	for k, v := range c.ifacePublicIPs {
+		copied[k] = v
+	}
+	return c.directIP, c.proxyIP, copied
 }
 
 func (c *Client) shouldRefreshDirectIP() bool {
 	c.ipMu.RLock()
 	defer c.ipMu.RUnlock()
-	return c.directIP == "" || time.Since(c.directIPAt) >= 15*time.Minute
+	return (c.directIP == "" && c.proxyIP == "") || time.Since(c.directIPAt) >= 15*time.Minute
 }
 
 func (c *Client) refreshDirectIP(ctx context.Context, forceHeartbeat bool) {
-	ip := ProbeDirectPublicIP(ctx)
-	if ip == "" {
+	ifaces := DiscoverInterfaces()
+	res := ProbeAllEgress(ctx, ifaces)
+	if res.DirectIP == "" && res.ProxyIP == "" && len(res.IfacePublicIPs) == 0 {
 		return
 	}
 	c.ipMu.Lock()
-	changed := ip != c.directIP
-	c.directIP = ip
+	changed := res.DirectIP != c.directIP || res.ProxyIP != c.proxyIP || len(res.IfacePublicIPs) != len(c.ifacePublicIPs)
+	if !changed {
+		for k, v := range res.IfacePublicIPs {
+			if c.ifacePublicIPs[k] != v {
+				changed = true
+				break
+			}
+		}
+	}
+	c.directIP = res.DirectIP
+	c.proxyIP = res.ProxyIP
+	c.ifacePublicIPs = res.IfacePublicIPs
 	c.directIPAt = time.Now()
 	c.ipMu.Unlock()
 
@@ -413,6 +436,12 @@ func (c *Client) refreshDirectIP(ctx context.Context, forceHeartbeat bool) {
 
 func (c *Client) sendHeartbeat() error {
 	ifaces := DiscoverInterfaces()
+	directIP, proxyIP, ifacePubs := c.getCachedEgress()
+	for i := range ifaces {
+		if pub := ifacePubs[ifaces[i].Name]; pub != "" {
+			ifaces[i].PublicIP = pub
+		}
+	}
 	wanIP := ""
 	if len(ifaces) > 0 {
 		wanIP = ifaces[0].IP
@@ -431,7 +460,8 @@ func (c *Client) sendHeartbeat() error {
 		AgentSHA256:  SelfSHA256(),
 		HasOokla:     hasOokla,
 		WanIP:        wanIP,
-		DirectIP:     c.getCachedDirectIP(),
+		DirectIP:     directIP,
+		ProxyIP:      proxyIP,
 		Interfaces:   ifaces,
 	})
 }

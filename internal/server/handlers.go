@@ -258,7 +258,7 @@ func (s *Server) handleAgentRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	peerIP := clientIP(r)
 	log.Printf("[server] enrolled new node id=%s name=%q os=%s arch=%s peer=%s", nodeID, req.Name, req.OSInfo, req.Arch, peerIP)
-	go s.hub.ReconcileEgress(nodeID, req.DirectIP, peerIP, "")
+	go s.hub.ReconcileEgress(nodeID, req.DirectIP, req.ProxyIP, peerIP, "")
 	s.hub.BroadcastUI("node.registered", map[string]string{"node_id": nodeID, "name": req.Name})
 
 	writeJSON(w, http.StatusCreated, protocol.RegisterResponse{

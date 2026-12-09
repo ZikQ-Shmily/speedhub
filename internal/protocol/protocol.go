@@ -43,9 +43,10 @@ type Envelope struct {
 
 // NetInterface represents a network interface discovered on OpenWrt.
 type NetInterface struct {
-	Name   string `json:"name"`
-	IP     string `json:"ip"`
-	Status string `json:"status"`
+	Name     string `json:"name"`
+	IP       string `json:"ip"`
+	Status   string `json:"status"`
+	PublicIP string `json:"public_ip,omitempty"`
 }
 
 // RegisterRequest is sent by a Linux / OpenWrt agent on first-time enrollment.
@@ -63,6 +64,7 @@ type RegisterRequest struct {
 	HasOokla        bool           `json:"has_ookla"`
 	WanIP           string         `json:"wan_ip"`
 	DirectIP        string         `json:"direct_ip,omitempty"`
+	ProxyIP         string         `json:"proxy_ip,omitempty"`
 	Interfaces      []NetInterface `json:"interfaces"`
 }
 
@@ -87,6 +89,7 @@ type HeartbeatPayload struct {
 	HasOokla     bool           `json:"has_ookla"`
 	WanIP        string         `json:"wan_ip,omitempty"`
 	DirectIP     string         `json:"direct_ip,omitempty"`
+	ProxyIP      string         `json:"proxy_ip,omitempty"`
 	Interfaces   []NetInterface `json:"interfaces,omitempty"`
 }
 

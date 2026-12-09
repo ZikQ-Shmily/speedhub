@@ -111,6 +111,7 @@ type Hub struct {
 	agentManifest map[string]AgentBinaryMeta
 	agents        map[string]*AgentConn
 	directIPs     map[string]string
+	proxyIPs      map[string]string
 	running       map[string]*ActiveTask // keyed by node_id
 	updating      map[string]*ActiveUpdate
 	taskDone      map[string]chan struct{}
@@ -125,6 +126,7 @@ func New(st *store.Store) *Hub {
 		agentManifest: make(map[string]AgentBinaryMeta),
 		agents:        make(map[string]*AgentConn),
 		directIPs:     make(map[string]string),
+		proxyIPs:      make(map[string]string),
 		running:       make(map[string]*ActiveTask),
 		updating:      make(map[string]*ActiveUpdate),
 		taskDone:      make(map[string]chan struct{}),
@@ -211,8 +213,9 @@ func (h *Hub) RegisterAgent(nodeID, nodeName, peerIP string, conn *websocket.Con
 		prev.Close()
 	}
 	h.agents[nodeID] = ac
-	// Clear cached directIP so every reconnect freshly reconciles egress
+	// Clear cached egress IPs so every reconnect freshly reconciles egress
 	delete(h.directIPs, nodeID)
+	delete(h.proxyIPs, nodeID)
 	h.mu.Unlock()
 
 	_ = h.store.SetNodeStatus(nodeID, "online")
@@ -223,19 +226,20 @@ func (h *Hub) RegisterAgent(nodeID, nodeName, peerIP string, conn *websocket.Con
 
 	// Automatically trigger egress IP + GeoIP lookup whenever a node comes online/reconnects
 	if geoip.IsPublicIP(ac.PeerIP) {
-		go h.ReconcileEgress(nodeID, "", ac.PeerIP, "")
+		go h.ReconcileEgress(nodeID, "", "", ac.PeerIP, "")
 	}
 
 	go h.writePump(ac)
 	return ac
 }
 
-// ReconcileEgress resolves direct and optional proxy/peer public IPs to region & ISP and persists them.
-func (h *Hub) ReconcileEgress(nodeID, directIP, peerIP, fallbackISP string) {
+// ReconcileEgress resolves direct and optional proxy/secondary public IPs to region & ISP and persists them.
+func (h *Hub) ReconcileEgress(nodeID, directIP, proxyIP, peerIP, fallbackISP string) {
 	directIP = strings.TrimSpace(directIP)
+	proxyIP = strings.TrimSpace(proxyIP)
 	peerIP = strings.TrimSpace(peerIP)
 
-	// Fill missing peerIP from active connection if available
+	// Fill missing values from active connection & cached probes
 	h.mu.RLock()
 	if ac, ok := h.agents[nodeID]; ok && peerIP == "" {
 		peerIP = ac.PeerIP
@@ -243,21 +247,42 @@ func (h *Hub) ReconcileEgress(nodeID, directIP, peerIP, fallbackISP string) {
 	if directIP == "" {
 		directIP = h.directIPs[nodeID]
 	}
+	if proxyIP == "" {
+		proxyIP = h.proxyIPs[nodeID]
+	}
 	h.mu.RUnlock()
 
 	// If directIP still empty, check whether DB already had a distinct valid direct public_ip
 	if directIP == "" {
 		if existing, err := h.store.GetNode(nodeID); err == nil && existing != nil {
-			if geoip.IsPublicIP(existing.PublicIP) && existing.PublicIP != peerIP {
+			if geoip.IsPublicIP(existing.PublicIP) && existing.PublicIP != peerIP && existing.PublicIP != proxyIP {
 				directIP = existing.PublicIP
 			}
 		}
 	}
 
 	hasDirect := geoip.IsPublicIP(directIP)
+	hasProxy := geoip.IsPublicIP(proxyIP)
 	hasPeer := geoip.IsPublicIP(peerIP)
-	if !hasDirect && !hasPeer {
+	if !hasDirect && !hasProxy && !hasPeer {
 		return
+	}
+
+	// Pick primary (direct/physical) vs secondary (tunnel/proxy/peer or multi-WAN)
+	primaryIP := directIP
+	if !hasDirect {
+		if hasPeer {
+			primaryIP = peerIP
+		} else {
+			primaryIP = proxyIP
+		}
+	}
+
+	secondaryIP := ""
+	if hasProxy && proxyIP != primaryIP {
+		secondaryIP = proxyIP
+	} else if hasPeer && peerIP != primaryIP {
+		secondaryIP = peerIP
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -277,20 +302,12 @@ func (h *Hub) ReconcileEgress(nodeID, directIP, peerIP, fallbackISP string) {
 		return "", "", "os"
 	}
 
-	if hasDirect && hasPeer && directIP != peerIP {
-		// Dual egress (e.g. direct domestic broadband + proxy/WSS exit)
-		eg.PublicIP = directIP
-		eg.PublicRegion, eg.PublicISP, eg.PublicISPCode = resolveOne(directIP, fallbackISP)
+	eg.PublicIP = primaryIP
+	eg.PublicRegion, eg.PublicISP, eg.PublicISPCode = resolveOne(primaryIP, fallbackISP)
 
-		eg.ProxyIP = peerIP
-		eg.ProxyRegion, eg.ProxyISP, eg.ProxyISPCode = resolveOne(peerIP, "")
-	} else {
-		primaryIP := directIP
-		if !hasDirect {
-			primaryIP = peerIP
-		}
-		eg.PublicIP = primaryIP
-		eg.PublicRegion, eg.PublicISP, eg.PublicISPCode = resolveOne(primaryIP, fallbackISP)
+	if secondaryIP != "" {
+		eg.ProxyIP = secondaryIP
+		eg.ProxyRegion, eg.ProxyISP, eg.ProxyISPCode = resolveOne(secondaryIP, "")
 	}
 
 	if err := h.store.UpdateNodeEgress(nodeID, eg); err != nil {
@@ -404,15 +421,34 @@ func (h *Hub) ServeAgentReadLoop(ac *AgentConn) {
 			if err := json.Unmarshal(env.Data, &hb); err == nil {
 				_ = h.store.UpdateNodeHeartbeat(ac.NodeID, hb)
 				h.checkUpdateCompleted(ac.NodeID, hb.AgentVersion, hb.AgentSHA256)
-				if geoip.IsPublicIP(hb.DirectIP) {
+				hbDirect := strings.TrimSpace(hb.DirectIP)
+				hbProxy := strings.TrimSpace(hb.ProxyIP)
+				for _, ifc := range hb.Interfaces {
+					if !geoip.IsPublicIP(ifc.PublicIP) {
+						continue
+					}
+					if hbDirect == "" {
+						hbDirect = ifc.PublicIP
+					} else if hbProxy == "" && ifc.PublicIP != hbDirect {
+						hbProxy = ifc.PublicIP
+					}
+				}
+				if geoip.IsPublicIP(hbDirect) || geoip.IsPublicIP(hbProxy) {
 					h.mu.Lock()
 					prevDirect := h.directIPs[ac.NodeID]
-					if prevDirect != hb.DirectIP {
-						h.directIPs[ac.NodeID] = hb.DirectIP
+					prevProxy := h.proxyIPs[ac.NodeID]
+					changed := false
+					if geoip.IsPublicIP(hbDirect) && prevDirect != hbDirect {
+						h.directIPs[ac.NodeID] = hbDirect
+						changed = true
+					}
+					if geoip.IsPublicIP(hbProxy) && prevProxy != hbProxy {
+						h.proxyIPs[ac.NodeID] = hbProxy
+						changed = true
 					}
 					h.mu.Unlock()
-					if prevDirect != hb.DirectIP {
-						go h.ReconcileEgress(ac.NodeID, hb.DirectIP, ac.PeerIP, "")
+					if changed {
+						go h.ReconcileEgress(ac.NodeID, hbDirect, hbProxy, ac.PeerIP, "")
 					}
 				}
 				latestSHA := h.LatestAgentSHA(hb.GoArch, hb.Arch)
@@ -509,11 +545,17 @@ func (h *Hub) HandleResult(nodeID string, res protocol.SpeedtestResult) (*store.
 		// If speedtest returned a public external IP (e.g. Ookla), also refresh egress GeoIP automatically
 		if geoip.IsPublicIP(res.ExternalIP) {
 			h.mu.Lock()
-			if h.directIPs[nodeID] == "" {
+			cachedDirect := h.directIPs[nodeID]
+			if cachedDirect == "" {
 				h.directIPs[nodeID] = res.ExternalIP
+				cachedDirect = res.ExternalIP
 			}
 			h.mu.Unlock()
-			go h.ReconcileEgress(nodeID, res.ExternalIP, "", res.ISP)
+			if cachedDirect != res.ExternalIP {
+				go h.ReconcileEgress(nodeID, cachedDirect, res.ExternalIP, "", "")
+			} else {
+				go h.ReconcileEgress(nodeID, res.ExternalIP, "", "", res.ISP)
+			}
 		}
 		// Omit bulky raw_json on SSE broadcast
 		slim := *rec

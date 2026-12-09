@@ -65,16 +65,37 @@ func IsPublicIP(ipStr string) bool {
 }
 
 // ClassifyISP normalizes raw ISP/ASN strings into Chinese display names and carrier codes.
+// Only Mainland China's Big 3 carriers receive "ct"/"cm"/"cu"; Taiwan/HK/overseas carriers
+// (such as Chunghwa Telecom, Taiwan Mobile, HKT, KT, NTT) stay "os".
 func ClassifyISP(rawISP, rawAS string) (string, string) {
 	combined := strings.ToLower(strings.TrimSpace(rawISP + " " + rawAS))
+
+	// Explicit well-known Taiwan / HK carriers (must run before generic checks)
 	switch {
-	case containsAny(combined, "telecom", "chinanet", "chinatelecom", "ctcc", "电信", "as4134", "as4809", "as23764"):
+	case hasASN(combined, "3462") || containsAny(combined, "chunghwa", "hinet", "中华电信", "中華電信"):
+		return "中华电信 HiNet", "os"
+	case hasASN(combined, "24158", "18041") || containsAny(combined, "taiwan mobile", "台湾大哥大", "台灣大哥大"):
+		return "台湾大哥大", "os"
+	case hasASN(combined, "9674", "4780") || containsAny(combined, "far eastone", "seednet", "远传电信", "遠傳電信"):
+		return "远传电信", "os"
+	case hasASN(combined, "4760") || containsAny(combined, "hong kong telecommunications", "pccw", "hkt limited", "香港电讯"):
+		return "香港电讯 HKT", "os"
+	case hasASN(combined, "9269") || containsAny(combined, "hong kong broadband", "hkbn", "香港宽频"):
+		return "香港宽频 HKBN", "os"
+	}
+
+	// Strict Mainland China Big 3 matching (never match bare "telecom" / "电信" / "mobile" / "移动")
+	switch {
+	case hasASN(combined, "4134", "4809", "4812", "4811", "4816", "23764", "141998") ||
+		containsAny(combined, "china telecom", "chinatelecom", "chinanet", "ctcc", "中国电信"):
 		return "中国电信", "ct"
-	case containsAny(combined, "china mobile", "cmcc", "cmnet", "移动", "tietong", "铁通", "as9808", "as56040", "as56041", "as56046", "as56048", "as24400"):
+	case hasASN(combined, "9808", "56040", "56041", "56042", "56044", "56046", "56047", "56048", "24400", "24444", "24445", "9394", "58453") ||
+		containsAny(combined, "china mobile", "chinamobile", "cmcc", "cmnet", "中国移动", "china tietong", "中国铁通", "铁通"):
 		return "中国移动", "cm"
-	case containsAny(combined, "unicom", "cncgroup", "china169", "联通", "网通", "as4837", "as4808", "as9929", "as17621", "as17622", "as17623"):
+	case hasASN(combined, "4837", "4808", "9929", "17621", "17622", "17623", "17816", "10099") ||
+		containsAny(combined, "china unicom", "chinaunicom", "cncgroup", "china169", "中国联通", "中国网通"):
 		return "中国联通", "cu"
-	case containsAny(combined, "广电", "cbn", "broadcast", "as7641"):
+	case hasASN(combined, "7641") || containsAny(combined, "中国广电", "china broadcasting", "cbn"):
 		return "中国广电", "os"
 	}
 
@@ -85,8 +106,12 @@ func ClassifyISP(rawISP, rawAS string) (string, string) {
 	if name == "" {
 		return "未知运营商", "os"
 	}
-	// Shorten common verbose suffixes
-	for _, suffix := range []string{", Inc.", " Inc.", " Inc", ", LLC", " LLC", " Ltd.", " Ltd", " Limited", " Corporation", " Corp."} {
+	// Shorten common verbose corporate suffixes
+	for _, suffix := range []string{
+		" Co., Ltd.", " Co. Ltd.", " Co.,Ltd.", " Co., Ltd", " Co. Ltd",
+		", Inc.", " Inc.", " Inc", ", LLC", " LLC", ", Ltd.", " Ltd.", " Ltd",
+		" Limited", " Corporation", " Corp.", " Pte. Ltd.", " GmbH",
+	} {
 		name = strings.TrimSuffix(name, suffix)
 	}
 	if len([]rune(name)) > 22 {
@@ -94,6 +119,37 @@ func ClassifyISP(rawISP, rawAS string) (string, string) {
 		name = string(r[:22])
 	}
 	return strings.TrimSpace(name), "os"
+}
+
+// hasASN checks for exact "as<num>" token boundaries so "as4134" does not match "as41340".
+func hasASN(s string, nums ...string) bool {
+	for _, num := range nums {
+		needle := "as" + num
+		idx := 0
+		for {
+			pos := strings.Index(s[idx:], needle)
+			if pos < 0 {
+				break
+			}
+			start := idx + pos
+			end := start + len(needle)
+			prevOK := start == 0 || !isASCIIAlphaNum(s[start-1])
+			nextOK := end == len(s) || !isASCIIDigit(s[end])
+			if prevOK && nextOK {
+				return true
+			}
+			idx = end
+		}
+	}
+	return false
+}
+
+func isASCIIDigit(b byte) bool {
+	return b >= '0' && b <= '9'
+}
+
+func isASCIIAlphaNum(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || isASCIIDigit(b)
 }
 
 func containsAny(s string, subs ...string) bool {

@@ -104,9 +104,10 @@
   function inferISPCode(ispName, code) {
     if (code && carrierMeta[code]) return code;
     const s = (ispName || '').toLowerCase();
-    if (s.includes('电信') || s.includes('telecom') || s.includes('chinanet')) return 'ct';
-    if (s.includes('移动') || s.includes('mobile') || s.includes('cmcc') || s.includes('cmnet')) return 'cm';
-    if (s.includes('联通') || s.includes('unicom') || s.includes('cnc')) return 'cu';
+    if (s.includes('chunghwa') || s.includes('hinet') || s.includes('中华电信') || s.includes('台湾') || s.includes('香港')) return 'os';
+    if (s.includes('中国电信') || s.includes('china telecom') || s.includes('chinatelecom') || s.includes('chinanet')) return 'ct';
+    if (s.includes('中国移动') || s.includes('china mobile') || s.includes('chinamobile') || s.includes('cmcc') || s.includes('cmnet')) return 'cm';
+    if (s.includes('中国联通') || s.includes('china unicom') || s.includes('chinaunicom') || s.includes('cncgroup') || s.includes('china169')) return 'cu';
     return 'os';
   }
 
@@ -117,15 +118,25 @@
     return `<span class="isp-badge ${meta.cls}"><img src="${meta.icon}" alt="${esc(label)}" class="isp-icon" width="15" height="15" /><span>${esc(label)}</span></span>`;
   }
 
+  function findIfaceByPublicIP(node, ip) {
+    if (!ip || !node || !Array.isArray(node.interfaces)) return '';
+    const hit = node.interfaces.find(i => i.public_ip && i.public_ip === ip);
+    return hit ? hit.name : '';
+  }
+
   function renderEgressBlockHtml(node) {
     const hasPub = Boolean(node.public_ip);
     const hasProxy = Boolean(node.proxy_ip && node.proxy_ip !== node.public_ip);
     if (!hasPub) {
       return '<span class="muted">上线后自动探测公网出口...</span>';
     }
+    const pubIface = findIfaceByPublicIP(node, node.public_ip);
+    const proxyIface = findIfaceByPublicIP(node, node.proxy_ip);
+    const directLabel = pubIface || '直连';
+    const proxyLabel = proxyIface || '代理';
     const directRow = `
       <div class="egress-row">
-        ${hasProxy ? '<span class="tag">直连</span>' : ''}
+        ${hasProxy || pubIface ? `<span class="tag mono">${esc(directLabel)}</span>` : ''}
         <button type="button" class="ip-btn mono" data-copy-ip="${esc(node.public_ip)}" title="点击复制出口 IP">${esc(node.public_ip)}</button>
         ${node.public_region ? `<span class="muted">${esc(node.public_region)}</span>` : ''}
         ${node.public_isp || node.public_isp_code ? ispBadgeHtml(node.public_isp, node.public_isp_code) : ''}
@@ -134,13 +145,30 @@
     if (!hasProxy) return directRow;
     const proxyRow = `
       <div class="egress-row egress-row-proxy">
-        <span class="tag-warn">代理</span>
+        <span class="tag-warn mono">${esc(proxyLabel)}</span>
         <button type="button" class="ip-btn mono" data-copy-ip="${esc(node.proxy_ip)}" title="点击复制代理出口 IP">${esc(node.proxy_ip)}</button>
         ${node.proxy_region ? `<span class="muted">${esc(node.proxy_region)}</span>` : ''}
         ${node.proxy_isp || node.proxy_isp_code ? ispBadgeHtml(node.proxy_isp, node.proxy_isp_code) : ''}
       </div>
     `;
     return directRow + proxyRow;
+  }
+
+  function renderInterfacesCellHtml(node) {
+    const ifaces = (node.interfaces || []).slice(0, 4);
+    if (ifaces.length === 0) {
+      return `<div class="mono muted">${esc(node.wan_ip || '-')}</div>`;
+    }
+    return `
+      <div class="iface-list">
+        ${ifaces.map(i => `
+          <div class="iface-row">
+            <span class="tag mono">${esc(i.name)}</span>
+            <span class="mono muted">${esc(i.ip || '-')}</span>
+          </div>
+        `).join('')}
+      </div>
+    `;
   }
 
   function engineName(e) {
@@ -820,7 +848,8 @@
       const okOS = state.nodeOSFilter === 'all' || (n.os_type || 'linux') === state.nodeOSFilter;
       const nodeISPCode = (n.public_ip || n.public_isp || n.public_isp_code) ? inferISPCode(n.public_isp, n.public_isp_code) : '';
       const okISP = state.nodeISPFilter === 'all' || nodeISPCode === state.nodeISPFilter;
-      const hay = `${n.name || ''} ${n.os_info || ''} ${n.group_name || ''} ${n.public_ip || ''} ${n.public_region || ''} ${n.public_isp || ''} ${n.proxy_ip || ''} ${n.proxy_region || ''} ${n.proxy_isp || ''} ${n.wan_ip || ''}`.toLowerCase();
+      const ifacesHay = (n.interfaces || []).map(i => `${i.name || ''} ${i.ip || ''} ${i.public_ip || ''}`).join(' ');
+      const hay = `${n.name || ''} ${n.os_info || ''} ${n.group_name || ''} ${n.public_ip || ''} ${n.public_region || ''} ${n.public_isp || ''} ${n.proxy_ip || ''} ${n.proxy_region || ''} ${n.proxy_isp || ''} ${n.wan_ip || ''} ${ifacesHay}`.toLowerCase();
       const okSearch = !q || hay.includes(q);
       return okGroup && okOS && okISP && okSearch;
     });
@@ -833,7 +862,6 @@
       const busy = isNodeTesting(n.id);
       const checked = state.selectedNodeIds.has(n.id);
       const r = n.latest_result;
-      const ifaces = (n.interfaces || []).slice(0, 4);
       return `
         <tr>
           <td><input type="checkbox" ${checked ? 'checked' : ''} ${n.status !== 'online' ? 'disabled' : ''} data-select-node="${esc(n.id)}" /></td>
@@ -850,10 +878,7 @@
             ${renderEgressBlockHtml(n)}
           </td>
           <td>
-            <div class="mono muted">${esc(n.wan_ip || '-')}</div>
-            <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px">
-              ${ifaces.map(i => `<span class="tag mono">${esc(i.name)}</span>`).join('')}
-            </div>
+            ${renderInterfacesCellHtml(n)}
           </td>
           <td class="mono">
             ${r && r.status === 'success'
@@ -1289,6 +1314,7 @@ rm -f /etc/init.d/speedhub-agent /usr/bin/speedhub-agent /etc/config/speedhub-ag
             <div class="tag" style="padding:5px 9px;display:inline-flex;align-items:center;gap:8px">
               <span class="mono" style="color:var(--fg);font-weight:600">${esc(i.name)}</span>
               <span class="mono">${esc(i.ip)}</span>
+              ${i.public_ip ? `<span class="mono" style="color:var(--primary)">→ ${esc(i.public_ip)}</span>` : ''}
               ${n.status === 'online' ? `<button type="button" class="link-btn" data-iface-test="${esc(n.id)}|${esc(i.name)}">测此线路</button>` : ''}
             </div>
           `).join('')}
