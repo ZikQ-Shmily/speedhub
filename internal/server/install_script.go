@@ -52,7 +52,14 @@ if [ -z "$SERVER" ] || [ -z "$TOKEN" ]; then
   exit 1
 fi
 
-HTTP_BASE="$(printf '%s' "$SERVER" | sed 's:/*$::; s:^wss://:https://:; s:^ws://:http://:')"
+HTTP_BASE="$SERVER"
+while [ "${HTTP_BASE%/}" != "$HTTP_BASE" ]; do
+  HTTP_BASE="${HTTP_BASE%/}"
+done
+case "$HTTP_BASE" in
+  wss://*) HTTP_BASE="https://${HTTP_BASE#wss://}" ;;
+  ws://*)  HTTP_BASE="http://${HTTP_BASE#ws://}" ;;
+esac
 
 # Detect CPU architecture
 MACHINE="$(uname -m)"
@@ -144,6 +151,7 @@ case "$INIT_SYS" in
     ;;
 esac
 
+rm -f "$AGENT_BIN"
 mv "$TMP_DIR/speedhub-agent" "$AGENT_BIN"
 
 if [ "$WITH_OOKLA" = "1" ]; then
@@ -162,10 +170,16 @@ if [ "$WITH_OOKLA" = "1" ]; then
   else
     echo "[3/4] 通过管理端缓存下载官方 Ookla Speedtest CLI ($OOKLA_ARCH)..."
     if download_file "$HTTP_BASE/downloads/ookla/$OOKLA_ARCH" "$TMP_DIR/ookla.tgz"; then
-      tar -xzf "$TMP_DIR/ookla.tgz" -C "$TMP_DIR" speedtest
-      chmod 0755 "$TMP_DIR/speedtest"
-      mv "$TMP_DIR/speedtest" "$OOKLA_BIN"
-      echo "      Ookla Speedtest CLI 已安装至 $OOKLA_BIN"
+      mkdir -p "$TMP_DIR/ookla"
+      tar -xzf "$TMP_DIR/ookla.tgz" -C "$TMP_DIR/ookla"
+      if [ -f "$TMP_DIR/ookla/speedtest" ]; then
+        chmod 0755 "$TMP_DIR/ookla/speedtest"
+        rm -f "$OOKLA_BIN"
+        mv "$TMP_DIR/ookla/speedtest" "$OOKLA_BIN"
+        echo "      Ookla Speedtest CLI 已安装至 $OOKLA_BIN"
+      else
+        echo "      警告: 解压 Ookla 压缩包未找到 speedtest 可执行文件" >&2
+      fi
     else
       echo "      警告: Ookla CLI 下载失败，仍可使用 VPS 直连测速，后续可手动安装 speedtest" >&2
     fi
