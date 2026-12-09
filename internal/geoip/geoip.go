@@ -31,6 +31,12 @@ type cacheEntry struct {
 	expiresAt time.Time
 }
 
+type inflightCall struct {
+	done chan struct{}
+	info Info
+	ok   bool
+}
+
 // Resolver performs cached GeoIP and ISP lookups on the management server.
 // Hybrid Strategy (Plan A):
 //   - Mainland China IPs -> pconline (whois.pconline.com.cn) for exact province/city in Chinese
@@ -38,15 +44,20 @@ type cacheEntry struct {
 type Resolver struct {
 	client *http.Client
 
-	mu    sync.RWMutex
-	cache map[string]cacheEntry
+	mu       sync.Mutex
+	cache    map[string]cacheEntry
+	inflight map[string]*inflightCall
+
+	pcMu   sync.Mutex
+	pcLast time.Time
 }
 
-// NewResolver constructs a GeoIP resolver with in-memory TTL caching.
+// NewResolver constructs a GeoIP resolver with in-memory TTL caching and singleflight deduplication.
 func NewResolver() *Resolver {
 	return &Resolver{
-		client: &http.Client{Timeout: 5 * time.Second},
-		cache:  make(map[string]cacheEntry),
+		client:   &http.Client{Timeout: 5 * time.Second},
+		cache:    make(map[string]cacheEntry),
+		inflight: make(map[string]*inflightCall),
 	}
 }
 
@@ -373,7 +384,7 @@ func trimCNSuffix(s string) string {
 	return s
 }
 
-// Lookup resolves a public IP to region and carrier with 12h caching.
+// Lookup resolves a public IP to region and carrier with 12h caching and singleflight coalescing.
 // Hybrid Plan A: Mainland China uses pconline for accurate Chinese province+city;
 // Taiwan/HK/Macao/Overseas uses ip-api.com (zh-CN) with api.ip.sb and ipwho.is fallback.
 func (r *Resolver) Lookup(ctx context.Context, ipStr string) (Info, bool) {
@@ -382,12 +393,23 @@ func (r *Resolver) Lookup(ctx context.Context, ipStr string) (Info, bool) {
 		return Info{}, false
 	}
 
-	r.mu.RLock()
+	r.mu.Lock()
 	if ent, ok := r.cache[ipStr]; ok && time.Now().Before(ent.expiresAt) {
-		r.mu.RUnlock()
+		r.mu.Unlock()
 		return ent.info, ent.info.IP != ""
 	}
-	r.mu.RUnlock()
+	if call, busy := r.inflight[ipStr]; busy {
+		r.mu.Unlock()
+		select {
+		case <-call.done:
+			return call.info, call.ok
+		case <-ctx.Done():
+			return Info{}, false
+		}
+	}
+	call := &inflightCall{done: make(chan struct{})}
+	r.inflight[ipStr] = call
+	r.mu.Unlock()
 
 	var info Info
 	var ok bool
@@ -417,18 +439,38 @@ func (r *Resolver) Lookup(ctx context.Context, ipStr string) (Info, bool) {
 		}
 	}
 
+	call.info = info
+	call.ok = ok
+
 	r.mu.Lock()
 	if ok {
 		r.cache[ipStr] = cacheEntry{info: info, expiresAt: time.Now().Add(12 * time.Hour)}
 	} else {
 		r.cache[ipStr] = cacheEntry{info: Info{}, expiresAt: time.Now().Add(2 * time.Minute)}
 	}
+	delete(r.inflight, ipStr)
 	r.mu.Unlock()
+	close(call.done)
 
 	return info, ok
 }
 
 func (r *Resolver) lookupPConline(ctx context.Context, ipStr string) (Info, bool, bool) {
+	// Gently pace distinct pconline calls to avoid HTTP 503 burst throttling when many nodes reconnect together.
+	r.pcMu.Lock()
+	if wait := 160*time.Millisecond - time.Since(r.pcLast); wait > 0 {
+		timer := time.NewTimer(wait)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			r.pcMu.Unlock()
+			return Info{}, false, false
+		}
+	}
+	r.pcLast = time.Now()
+	r.pcMu.Unlock()
+
 	endpoint := fmt.Sprintf("https://whois.pconline.com.cn/ipJson.jsp?ip=%s&json=true", ipStr)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {

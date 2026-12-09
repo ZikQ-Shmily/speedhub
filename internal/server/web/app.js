@@ -86,6 +86,14 @@
     return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
   }
 
+  function fmtCompactTime(iso) {
+    if (!iso) return '-';
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return iso;
+    const pad = x => String(x).padStart(2, '0');
+    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
   function fmtShortTime(iso) {
     if (!iso) return '';
     const d = new Date(iso);
@@ -546,8 +554,9 @@
     `).join('');
 
     mNav.innerHTML = navItems.map(item => `
-      <button type="button" class="nav-btn ${state.activeTab === item.id ? 'active' : ''}" style="width:auto;padding:6px 11px" data-tab="${item.id}">
+      <button type="button" class="nav-btn ${state.activeTab === item.id ? 'active' : ''}" style="width:auto;padding:6px 11px;gap:6px" data-tab="${item.id}">
         <span>${item.label}</span>
+        ${item.id === 'nodes' ? `<span class="nav-count mono" style="margin-left:0">${onlineCount}/${state.nodes.length}</span>` : ''}
       </button>
     `).join('');
 
@@ -884,19 +893,21 @@
   }
 
   function syncSelectAllCheckbox() {
-    const cb = document.getElementById('nodes-select-all');
-    if (!cb) return;
     const onlineVisible = getFilteredNodes().filter(n => n.status === 'online');
-    if (onlineVisible.length === 0) {
-      cb.checked = false;
-      cb.indeterminate = false;
-      cb.disabled = true;
-      return;
-    }
     const selectedVisible = onlineVisible.filter(n => state.selectedNodeIds.has(n.id)).length;
-    cb.disabled = false;
-    cb.checked = selectedVisible === onlineVisible.length;
-    cb.indeterminate = selectedVisible > 0 && selectedVisible < onlineVisible.length;
+    ['nodes-select-all', 'nodes-select-all-mobile'].forEach(id => {
+      const cb = document.getElementById(id);
+      if (!cb) return;
+      if (onlineVisible.length === 0) {
+        cb.checked = false;
+        cb.indeterminate = false;
+        cb.disabled = true;
+        return;
+      }
+      cb.disabled = false;
+      cb.checked = selectedVisible === onlineVisible.length;
+      cb.indeterminate = selectedVisible > 0 && selectedVisible < onlineVisible.length;
+    });
   }
 
   function buildNodesRowsHtml() {
@@ -913,14 +924,14 @@
       return `
         <tr class="${checked ? 'row-selected' : ''}">
           <td class="col-check"><input type="checkbox" ${checked ? 'checked' : ''} ${n.status !== 'online' ? 'disabled' : ''} data-select-node="${esc(n.id)}" aria-label="选择节点 ${esc(n.name)}" /></td>
-          <td>
-            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-              <button type="button" class="link-btn" style="color:var(--fg);font-weight:700;font-size:13px" data-detail-node="${esc(n.id)}">${esc(n.name)}</button>
+          <td class="col-node">
+            <div class="node-title-row">
+              <button type="button" class="link-btn node-name-btn" data-detail-node="${esc(n.id)}">${esc(n.name)}</button>
               ${osBadgeHtml(n)}
               <span class="tag">${esc(n.group_name || '默认分组')}</span>
               ${versionTagHtml(n)}
             </div>
-            <div class="muted" style="margin-top:3px">${esc(cleanOSLabel(n.os_info, n.os_type))} · <span class="mono">${esc(n.arch || '-')}</span></div>
+            <div class="muted node-meta-line">${esc(cleanOSLabel(n.os_info, n.os_type))} · <span class="mono">${esc(n.arch || '-')}</span></div>
           </td>
           <td>
             ${renderEgressBlockHtml(n, true)}
@@ -928,18 +939,18 @@
           <td>
             ${renderInterfacesCellHtml(n)}
           </td>
-          <td class="mono">
+          <td class="mono col-speed">
             ${r && r.status === 'success'
-              ? `<div>↓ <strong style="color:var(--chart-1)">${fmtNum(r.download_mbps)}M</strong> &nbsp; ↑ <strong style="color:var(--chart-2)">${fmtNum(r.upload_mbps)}M</strong></div><div class="muted" style="margin-top:3px">Ping ${fmtNum(r.ping_ms)}ms · ${fmtTime(r.tested_at)}</div>`
+              ? `<div>↓ <strong style="color:var(--chart-1)">${fmtNum(r.download_mbps)}M</strong> &nbsp; ↑ <strong style="color:var(--chart-2)">${fmtNum(r.upload_mbps)}M</strong></div><div class="muted" style="margin-top:3px">Ping ${fmtNum(r.ping_ms)}ms · ${fmtCompactTime(r.tested_at)}</div>`
               : '<span class="muted">暂无成功记录</span>'}
           </td>
-          <td class="mono">
+          <td class="mono col-status">
             <div>${statusBadgeHtml(n)}</div>
             ${n.status === 'online'
               ? `<div class="muted" style="margin-top:4px">CPU ${fmtNum(n.cpu_pct)}% · RAM ${fmtNum(n.mem_pct)}%</div><div class="muted" style="margin-top:2px">运行 ${fmtUptime(n.uptime_sec)}</div>`
-              : `<div class="muted" style="margin-top:4px">最后在线 ${fmtTime(n.last_seen_at)}</div>`}
+              : `<div class="muted" style="margin-top:4px">离线 ${fmtCompactTime(n.last_seen_at)}</div>`}
           </td>
-          <td class="text-right" style="white-space:nowrap">
+          <td class="text-right col-actions">
             <button type="button" class="btn btn-secondary btn-sm" data-detail-node="${esc(n.id)}">管理</button>
             <button type="button" class="btn btn-primary btn-sm" ${n.status !== 'online' || busy ? 'disabled' : ''} data-quick-test="${esc(n.id)}">${busy ? '测速中' : '测速'}</button>
           </td>
@@ -948,9 +959,103 @@
     }).join('');
   }
 
+  function renderMobileNodeEgressHtml(node) {
+    const hasPub = Boolean(node.public_ip);
+    const hasProxy = Boolean(node.proxy_ip && node.proxy_ip !== node.public_ip);
+    const ifaces = (node.interfaces || []).slice(0, 4);
+    const pubIface = findIfaceByPublicIP(node, node.public_ip) || '直连';
+    const proxyIface = findIfaceByPublicIP(node, node.proxy_ip) || '代理';
+
+    const exitsHtml = !hasPub
+      ? '<span class="muted">上线后自动探测公网出口...</span>'
+      : `
+        <div class="mobile-egress-item">
+          <div class="mobile-egress-top">
+            <span class="tag mono">${esc(pubIface)}</span>
+            <button type="button" class="ip-btn mono" data-copy-ip="${esc(node.public_ip)}">${esc(node.public_ip)}</button>
+          </div>
+          <div class="mobile-egress-sub">
+            <span class="muted">${esc(node.public_region || '-')}</span>
+            ${node.public_isp || node.public_isp_code ? ispBadgeHtml(node.public_isp, node.public_isp_code) : ''}
+          </div>
+        </div>
+        ${hasProxy ? `
+          <div class="mobile-egress-item">
+            <div class="mobile-egress-top">
+              <span class="tag-warn mono">${esc(proxyIface)}</span>
+              <button type="button" class="ip-btn mono" data-copy-ip="${esc(node.proxy_ip)}">${esc(node.proxy_ip)}</button>
+            </div>
+            <div class="mobile-egress-sub">
+              <span class="muted">${esc(node.proxy_region || '-')}</span>
+              ${node.proxy_isp || node.proxy_isp_code ? ispBadgeHtml(node.proxy_isp, node.proxy_isp_code) : ''}
+            </div>
+          </div>
+        ` : ''}
+      `;
+
+    const ifacesHtml = ifaces.length > 0
+      ? `<div class="mobile-ifaces-strip muted mono">${ifaces.map(i => `<span>${esc(i.name)} ${esc(i.ip || '-')}</span>`).join('<span>·</span>')}</div>`
+      : (node.wan_ip ? `<div class="mobile-ifaces-strip muted mono">内网 ${esc(node.wan_ip)}</div>` : '');
+
+    return `<div class="mobile-egress-box">${exitsHtml}${ifacesHtml}</div>`;
+  }
+
+  function buildNodesMobileHtml() {
+    const list = getFilteredNodes();
+    if (list.length === 0) {
+      return '<div class="empty-state" style="padding:28px 14px">暂无匹配的节点</div>';
+    }
+    return list.map(n => {
+      const busy = isNodeTesting(n.id);
+      const checked = n.status === 'online' && state.selectedNodeIds.has(n.id);
+      const r = n.latest_result;
+      return `
+        <article class="mobile-node-card ${checked ? 'card-selected' : ''}">
+          <div class="mobile-card-head">
+            <div class="min-w-0">
+              <div class="mobile-card-title-row">
+                <input type="checkbox" class="mobile-check-input" ${checked ? 'checked' : ''} ${n.status !== 'online' ? 'disabled' : ''} data-select-node="${esc(n.id)}" aria-label="选择节点 ${esc(n.name)}" />
+                <button type="button" class="link-btn node-name-btn" data-detail-node="${esc(n.id)}">${esc(n.name)}</button>
+              </div>
+              <div class="mobile-card-tags">
+                ${osBadgeHtml(n)}
+                <span class="tag">${esc(n.group_name || '默认分组')}</span>
+                ${versionTagHtml(n)}
+              </div>
+            </div>
+            ${statusBadgeHtml(n)}
+          </div>
+
+          <div class="mobile-card-meta mono">
+            <span>${esc(cleanOSLabel(n.os_info, n.os_type))} · ${esc(n.arch || '-')}</span>
+            ${n.status === 'online'
+              ? `<span>CPU ${fmtNum(n.cpu_pct)}% · RAM ${fmtNum(n.mem_pct)}% · ${fmtUptime(n.uptime_sec)}</span>`
+              : `<span>离线 ${fmtCompactTime(n.last_seen_at)}</span>`}
+          </div>
+
+          ${renderMobileNodeEgressHtml(n)}
+
+          <div class="mobile-card-footer">
+            <div class="mono min-w-0">
+              ${r && r.status === 'success'
+                ? `<div>↓ <strong style="color:var(--chart-1)">${fmtNum(r.download_mbps)}M</strong> &nbsp; ↑ <strong style="color:var(--chart-2)">${fmtNum(r.upload_mbps)}M</strong></div><div class="muted" style="margin-top:2px">Ping ${fmtNum(r.ping_ms)}ms · ${fmtCompactTime(r.tested_at)}</div>`
+                : '<span class="muted">暂无成功记录</span>'}
+            </div>
+            <div class="mobile-card-actions">
+              <button type="button" class="btn btn-secondary btn-sm" data-detail-node="${esc(n.id)}">管理</button>
+              <button type="button" class="btn btn-primary btn-sm" ${n.status !== 'online' || busy ? 'disabled' : ''} data-quick-test="${esc(n.id)}">${busy ? '测速中' : '测速'}</button>
+            </div>
+          </div>
+        </article>
+      `;
+    }).join('');
+  }
+
   function updateNodesTableBody() {
     const tb = document.getElementById('nodes-tbody');
     if (tb) tb.innerHTML = buildNodesRowsHtml();
+    const ml = document.getElementById('nodes-mobile-list');
+    if (ml) ml.innerHTML = buildNodesMobileHtml();
     const selEl = document.getElementById('nodes-selected-count');
     const clearBtn = document.getElementById('btn-clear-selected');
     const batchBtn = document.getElementById('btn-batch-selected');
@@ -1001,15 +1106,23 @@
             </div>
             ${state.nodeISPFilter !== 'all' ? '<button type="button" class="btn btn-sm btn-ghost" data-isp-filter="all">清除运营商筛选</button>' : ''}
           </div>
-          <div style="display:flex;align-items:center;gap:8px;font-size:12px;flex-wrap:wrap">
-            <span class="muted">已选 <strong id="nodes-selected-count" style="color:var(--fg)">${selCount}</strong> 台在线节点</span>
-            <button id="btn-clear-selected" type="button" class="link-btn ${selCount === 0 ? 'hidden' : ''}">清空</button>
-            <button id="btn-batch-update" type="button" class="btn btn-secondary" ${selCount === 0 ? 'disabled' : ''}>批量更新 Agent</button>
-            <button id="btn-batch-selected" type="button" class="btn btn-primary" ${selCount === 0 ? 'disabled' : ''}>批量发起测速</button>
+          <div class="toolbar-right">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <label class="th-check-all mobile-select-bar" title="全选 / 取消全选当前列表在线节点">
+                <input id="nodes-select-all-mobile" class="mobile-check-input" type="checkbox" />
+                <span>全选</span>
+              </label>
+              <span class="muted">已选 <strong id="nodes-selected-count" style="color:var(--fg)">${selCount}</strong> 台在线节点</span>
+              <button id="btn-clear-selected" type="button" class="link-btn ${selCount === 0 ? 'hidden' : ''}">清空</button>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px">
+              <button id="btn-batch-update" type="button" class="btn btn-secondary btn-sm" ${selCount === 0 ? 'disabled' : ''}>批量更新</button>
+              <button id="btn-batch-selected" type="button" class="btn btn-primary btn-sm" ${selCount === 0 ? 'disabled' : ''}>批量测速</button>
+            </div>
           </div>
         </div>
-        <div class="table-wrap">
-          <table>
+        <div class="table-wrap desktop-table-view">
+          <table class="nodes-table">
             <thead>
               <tr>
                 <th class="col-check">
@@ -1018,7 +1131,7 @@
                     <span>全选</span>
                   </label>
                 </th>
-                <th>节点名称 / 系统</th>
+                <th class="col-node">节点名称 / 系统</th>
                 <th>
                   <div class="egress-header-grid">
                     <span>出口网卡</span>
@@ -1040,6 +1153,9 @@
             </thead>
             <tbody id="nodes-tbody">${buildNodesRowsHtml()}</tbody>
           </table>
+        </div>
+        <div id="nodes-mobile-list" class="mobile-card-view">
+          ${buildNodesMobileHtml()}
         </div>
       </section>
     `;
@@ -1066,7 +1182,7 @@
           </div>
         </div>
 
-        <div class="table-wrap">
+        <div class="table-wrap desktop-table-view">
           <table>
             <thead>
               <tr>
@@ -1085,7 +1201,7 @@
                 ? '<tr><td colspan="8" style="text-align:center;padding:36px;color:var(--muted)">暂无测速回传记录</td></tr>'
                 : filtered.map(r => `
                   <tr>
-                    <td class="mono">
+                    <td class="mono" style="white-space:nowrap">
                       <div>${fmtTime(r.tested_at)}</div>
                       <div class="muted">${r.duration_ms ? fmtNum(r.duration_ms / 1000) + 's' : '-'} · ${esc(r.task_id)}</div>
                     </td>
@@ -1099,7 +1215,7 @@
                     </td>
                     <td class="mono" style="font-size:14px;font-weight:700;color:var(--chart-1)">${r.status === 'success' ? fmtNum(r.download_mbps) : '-'}</td>
                     <td class="mono" style="font-size:14px;font-weight:700;color:var(--chart-2)">${r.status === 'success' ? fmtNum(r.upload_mbps) : '-'}</td>
-                    <td class="mono">
+                    <td class="mono" style="white-space:nowrap">
                       ${r.status === 'success'
                         ? `<div>${fmtNum(r.ping_ms)} ms</div><div class="muted">±${fmtNum(r.jitter_ms)}ms · 丢包 ${fmtNum(r.packet_loss)}%</div>`
                         : `<span style="color:var(--error)">${esc(r.error_msg || r.status)}</span>`}
@@ -1119,6 +1235,42 @@
                 `).join('')}
             </tbody>
           </table>
+        </div>
+
+        <div class="mobile-card-view">
+          ${filtered.length === 0
+            ? '<div class="empty-state" style="padding:28px 14px">暂无测速回传记录</div>'
+            : filtered.map(r => `
+              <article class="mobile-result-card">
+                <div class="sidebar-card-row">
+                  <div class="min-w-0">
+                    <div style="font-weight:700;font-size:13px">${esc(r.node_name)}</div>
+                    <div class="muted mono" style="font-size:11px;margin-top:2px">${fmtTime(r.tested_at)} · ${esc(r.interface || '默认出口')}</div>
+                  </div>
+                  <span class="pill ${r.status === 'success' ? 'pill-primary' : 'pill-err'}">${engineName(r.engine)}</span>
+                </div>
+                ${r.status === 'success' ? `
+                  <div class="metrics-strip mono">
+                    <div>
+                      <div class="m-val" style="color:var(--chart-1)">${fmtNum(r.download_mbps)}</div>
+                      <div class="m-lbl">下行 Mbps</div>
+                    </div>
+                    <div>
+                      <div class="m-val" style="color:var(--chart-2)">${fmtNum(r.upload_mbps)}</div>
+                      <div class="m-lbl">上行 Mbps</div>
+                    </div>
+                    <div>
+                      <div class="m-val">${fmtNum(r.ping_ms)}</div>
+                      <div class="m-lbl">Ping ms</div>
+                    </div>
+                  </div>
+                ` : `<div class="error-banner">${esc(r.error_msg || r.status)}</div>`}
+                <div class="sidebar-card-row muted">
+                  <span class="min-w-0" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.server_name || r.isp || '-')} · CPU ${fmtNum(r.cpu_peak_pct)}%</span>
+                  <button type="button" class="btn btn-secondary btn-sm mono" data-raw-result="${esc(r.id)}">JSON</button>
+                </div>
+              </article>
+            `).join('')}
         </div>
       </section>
     `;
@@ -1627,7 +1779,7 @@ rm -f /etc/init.d/speedhub-agent /usr/bin/speedhub-agent /etc/config/speedhub-ag
         renderMain();
         return;
       }
-      if (target.id === 'nodes-select-all') {
+      if (target.id === 'nodes-select-all' || target.id === 'nodes-select-all-mobile') {
         const onlineVisible = getFilteredNodes().filter(n => n.status === 'online');
         if (target.checked) {
           onlineVisible.forEach(n => state.selectedNodeIds.add(n.id));
