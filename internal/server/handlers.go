@@ -219,7 +219,9 @@ func (s *Server) handleAgentRegister(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "节点注册失败"})
 		return
 	}
-	log.Printf("[server] enrolled new node id=%s name=%q os=%s arch=%s", nodeID, req.Name, req.OSInfo, req.Arch)
+	peerIP := clientIP(r)
+	log.Printf("[server] enrolled new node id=%s name=%q os=%s arch=%s peer=%s", nodeID, req.Name, req.OSInfo, req.Arch, peerIP)
+	go s.hub.ReconcileEgress(nodeID, req.DirectIP, peerIP, "")
 	s.hub.BroadcastUI("node.registered", map[string]string{"node_id": nodeID, "name": req.Name})
 
 	writeJSON(w, http.StatusCreated, protocol.RegisterResponse{
@@ -239,8 +241,9 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[server] ws upgrade failed node=%s: %v", node.ID, err)
 		return
 	}
-	log.Printf("[server] agent connected node=%s name=%q remote=%s", node.ID, node.Name, clientIP(r))
-	ac := s.hub.RegisterAgent(node.ID, node.Name, conn)
+	peerIP := clientIP(r)
+	log.Printf("[server] agent connected node=%s name=%q remote=%s", node.ID, node.Name, peerIP)
+	ac := s.hub.RegisterAgent(node.ID, node.Name, peerIP, conn)
 	s.hub.ServeAgentReadLoop(ac)
 	log.Printf("[server] agent disconnected node=%s name=%q", node.ID, node.Name)
 }

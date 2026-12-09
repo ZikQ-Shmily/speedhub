@@ -58,9 +58,23 @@ func TestStoreLifecycle(t *testing.T) {
 		CPUPct:    18.5,
 		MemPct:    42.0,
 		HasOokla:  true,
-		WanIP:     "5.6.7.8",
+		WanIP:     "10.10.10.11",
+		DirectIP:  "113.246.82.194",
 	}); err != nil {
 		t.Fatalf("UpdateNodeHeartbeat failed: %v", err)
+	}
+
+	if err := st.UpdateNodeEgress(nodeID, NodeEgress{
+		PublicIP:      "113.246.82.194",
+		PublicRegion:  "中国 · 湖南 长沙",
+		PublicISP:     "中国电信",
+		PublicISPCode: "ct",
+		ProxyIP:       "103.149.248.62",
+		ProxyRegion:   "中国香港",
+		ProxyISP:      "Cloudflare",
+		ProxyISPCode:  "os",
+	}); err != nil {
+		t.Fatalf("UpdateNodeEgress failed: %v", err)
 	}
 
 	res := protocol.SpeedtestResult{

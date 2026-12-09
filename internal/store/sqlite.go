@@ -42,26 +42,48 @@ type SpeedPoint struct {
 
 // Node represents a registered Linux or OpenWrt host.
 type Node struct {
-	ID           string                  `json:"id"`
-	Name         string                  `json:"name"`
-	GroupName    string                  `json:"group_name"`
-	Status       string                  `json:"status"`
-	OSType       string                  `json:"os_type"`
-	OSInfo       string                  `json:"os_info"`
-	Model        string                  `json:"model"`
-	Arch         string                  `json:"arch"`
-	AgentVersion string                  `json:"agent_version"`
-	HasOokla     bool                    `json:"has_ookla"`
-	WanIP        string                  `json:"wan_ip"`
-	ISP          string                  `json:"isp"`
-	Interfaces   []protocol.NetInterface `json:"interfaces"`
-	UptimeSec    int64                   `json:"uptime_sec"`
-	CPUPct       float64                 `json:"cpu_pct"`
-	MemPct       float64                 `json:"mem_pct"`
-	LastSeenAt   string                  `json:"last_seen_at"`
-	CreatedAt    string                  `json:"created_at"`
-	LatestResult *ResultRecord           `json:"latest_result,omitempty"`
-	History      []SpeedPoint            `json:"history,omitempty"`
+	ID              string                  `json:"id"`
+	Name            string                  `json:"name"`
+	GroupName       string                  `json:"group_name"`
+	Status          string                  `json:"status"`
+	OSType          string                  `json:"os_type"`
+	OSInfo          string                  `json:"os_info"`
+	Model           string                  `json:"model"`
+	Arch            string                  `json:"arch"`
+	AgentVersion    string                  `json:"agent_version"`
+	HasOokla        bool                    `json:"has_ookla"`
+	WanIP           string                  `json:"wan_ip"`
+	ISP             string                  `json:"isp"`
+	PublicIP        string                  `json:"public_ip"`
+	PublicRegion    string                  `json:"public_region"`
+	PublicISP       string                  `json:"public_isp"`
+	PublicISPCode   string                  `json:"public_isp_code"`
+	ProxyIP         string                  `json:"proxy_ip"`
+	ProxyRegion     string                  `json:"proxy_region"`
+	ProxyISP        string                  `json:"proxy_isp"`
+	ProxyISPCode    string                  `json:"proxy_isp_code"`
+	EgressUpdatedAt string                  `json:"egress_updated_at"`
+	Interfaces      []protocol.NetInterface `json:"interfaces"`
+	UptimeSec       int64                   `json:"uptime_sec"`
+	CPUPct          float64                 `json:"cpu_pct"`
+	MemPct          float64                 `json:"mem_pct"`
+	LastSeenAt      string                  `json:"last_seen_at"`
+	CreatedAt       string                  `json:"created_at"`
+	LatestResult    *ResultRecord           `json:"latest_result,omitempty"`
+	History         []SpeedPoint            `json:"history,omitempty"`
+}
+
+// NodeEgress holds resolved primary (direct) and optional secondary (proxy/peer) public egress info.
+type NodeEgress struct {
+	PublicIP      string `json:"public_ip"`
+	PublicRegion  string `json:"public_region"`
+	PublicISP     string `json:"public_isp"`
+	PublicISPCode string `json:"public_isp_code"`
+	ProxyIP       string `json:"proxy_ip"`
+	ProxyRegion   string `json:"proxy_region"`
+	ProxyISP      string `json:"proxy_isp"`
+	ProxyISPCode  string `json:"proxy_isp_code"`
+	UpdatedAt     string `json:"egress_updated_at"`
 }
 
 // TaskRecord represents a dispatched speedtest task.
@@ -230,7 +252,46 @@ CREATE INDEX IF NOT EXISTS idx_results_node_time ON speedtest_results(node_id, t
 CREATE INDEX IF NOT EXISTS idx_results_time ON speedtest_results(tested_at DESC);
 `
 	_, err := s.db.Exec(schema)
-	return err
+	if err != nil {
+		return err
+	}
+	// Safe idempotent column additions for existing VPS databases
+	egressCols := []string{
+		"public_ip",
+		"public_region",
+		"public_isp",
+		"public_isp_code",
+		"proxy_ip",
+		"proxy_region",
+		"proxy_isp",
+		"proxy_isp_code",
+		"egress_updated_at",
+	}
+	existing := make(map[string]bool)
+	rows, err := s.db.Query(`PRAGMA table_info(nodes)`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err == nil {
+			existing[name] = true
+		}
+	}
+	_ = rows.Close()
+
+	for _, col := range egressCols {
+		if !existing[col] {
+			if _, err := s.db.Exec(`ALTER TABLE nodes ADD COLUMN ` + col + ` TEXT NOT NULL DEFAULT ''`); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // RandomHex generates a cryptographically random hex string of n bytes.
@@ -352,6 +413,28 @@ func (s *Store) RegisterNode(req protocol.RegisterRequest, defaultGroup string) 
 		return "", "", err
 	}
 	return nodeID, secret, nil
+}
+
+// UpdateNodeEgress persists resolved direct and optional proxy public egress metadata.
+func (s *Store) UpdateNodeEgress(nodeID string, eg NodeEgress) error {
+	if eg.UpdatedAt == "" {
+		eg.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	_, err := s.db.Exec(`
+		UPDATE nodes SET
+			public_ip = ?,
+			public_region = ?,
+			public_isp = ?,
+			public_isp_code = ?,
+			proxy_ip = ?,
+			proxy_region = ?,
+			proxy_isp = ?,
+			proxy_isp_code = ?,
+			egress_updated_at = ?
+		WHERE id = ?
+	`, eg.PublicIP, eg.PublicRegion, eg.PublicISP, eg.PublicISPCode,
+		eg.ProxyIP, eg.ProxyRegion, eg.ProxyISP, eg.ProxyISPCode, eg.UpdatedAt, nodeID)
+	return err
 }
 
 // AuthenticateNode verifies node_id + node_secret and returns the Node.
@@ -486,13 +569,15 @@ func (s *Store) GetNode(nodeID string) (*Node, error) {
 	var hasOokla int
 	err := s.db.QueryRow(`
 		SELECT id, name, group_name, status, os_type, os_info, model, arch, agent_ver,
-		       has_ookla, wan_ip, isp, interfaces_json, uptime_sec, cpu_pct, mem_pct,
-		       last_seen_at, created_at
+		       has_ookla, wan_ip, isp, public_ip, public_region, public_isp, public_isp_code,
+		       proxy_ip, proxy_region, proxy_isp, proxy_isp_code, egress_updated_at,
+		       interfaces_json, uptime_sec, cpu_pct, mem_pct, last_seen_at, created_at
 		FROM nodes WHERE id = ?
 	`, nodeID).Scan(
 		&n.ID, &n.Name, &n.GroupName, &n.Status, &n.OSType, &n.OSInfo, &n.Model, &n.Arch, &n.AgentVersion,
-		&hasOokla, &n.WanIP, &n.ISP, &ifJSON, &n.UptimeSec, &n.CPUPct, &n.MemPct,
-		&n.LastSeenAt, &n.CreatedAt,
+		&hasOokla, &n.WanIP, &n.ISP, &n.PublicIP, &n.PublicRegion, &n.PublicISP, &n.PublicISPCode,
+		&n.ProxyIP, &n.ProxyRegion, &n.ProxyISP, &n.ProxyISPCode, &n.EgressUpdatedAt,
+		&ifJSON, &n.UptimeSec, &n.CPUPct, &n.MemPct, &n.LastSeenAt, &n.CreatedAt,
 	)
 	if err != nil {
 		return nil, err
@@ -509,8 +594,9 @@ func (s *Store) GetNode(nodeID string) (*Node, error) {
 func (s *Store) ListNodes() ([]Node, error) {
 	rows, err := s.db.Query(`
 		SELECT id, name, group_name, status, os_type, os_info, model, arch, agent_ver,
-		       has_ookla, wan_ip, isp, interfaces_json, uptime_sec, cpu_pct, mem_pct,
-		       last_seen_at, created_at
+		       has_ookla, wan_ip, isp, public_ip, public_region, public_isp, public_isp_code,
+		       proxy_ip, proxy_region, proxy_isp, proxy_isp_code, egress_updated_at,
+		       interfaces_json, uptime_sec, cpu_pct, mem_pct, last_seen_at, created_at
 		FROM nodes
 		ORDER BY CASE WHEN status = 'online' THEN 0 ELSE 1 END, created_at ASC
 	`)
@@ -526,8 +612,9 @@ func (s *Store) ListNodes() ([]Node, error) {
 		var hasOokla int
 		if err := rows.Scan(
 			&n.ID, &n.Name, &n.GroupName, &n.Status, &n.OSType, &n.OSInfo, &n.Model, &n.Arch, &n.AgentVersion,
-			&hasOokla, &n.WanIP, &n.ISP, &ifJSON, &n.UptimeSec, &n.CPUPct, &n.MemPct,
-			&n.LastSeenAt, &n.CreatedAt,
+			&hasOokla, &n.WanIP, &n.ISP, &n.PublicIP, &n.PublicRegion, &n.PublicISP, &n.PublicISPCode,
+			&n.ProxyIP, &n.ProxyRegion, &n.ProxyISP, &n.ProxyISPCode, &n.EgressUpdatedAt,
+			&ifJSON, &n.UptimeSec, &n.CPUPct, &n.MemPct, &n.LastSeenAt, &n.CreatedAt,
 		); err != nil {
 			return nil, err
 		}

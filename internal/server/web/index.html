@@ -3,7 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SpeedHub — 多节点测速管理端 (Linux / OpenWrt)</title>
+  <title>SpeedHub — 多节点测速管理端</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
@@ -11,12 +12,7 @@
   <div id="login-view" class="login-screen hidden">
     <div class="login-card">
       <div class="brand-row">
-        <div class="brand-icon">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/>
-            <circle cx="12" cy="12" r="3"/>
-          </svg>
-        </div>
+        <img src="/favicon.svg" alt="SpeedHub" class="brand-logo" />
         <div>
           <div class="brand-title">SpeedHub</div>
           <div class="brand-sub">Linux / OpenWrt 多节点测速管理端</div>
@@ -43,12 +39,7 @@
     <aside class="sidebar">
       <div class="sidebar-top">
         <div class="brand-row">
-          <div class="brand-icon">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/>
-              <circle cx="12" cy="12" r="3"/>
-            </svg>
-          </div>
+          <img src="/favicon.svg" alt="SpeedHub" class="brand-logo" />
           <div class="min-w-0">
             <div class="brand-title">SpeedHub</div>
             <div class="brand-sub">Linux / OpenWrt 测速调度</div>
@@ -67,12 +58,11 @@
           <span id="sidebar-online-count" class="mono">0 / 0</span>
         </div>
         <div class="sidebar-card-row">
-          <span class="muted">测速引擎</span>
-          <span class="mono">Ookla / Direct</span>
+          <span class="muted">出口探测</span>
+          <span class="mono">上线自动更新</span>
         </div>
         <div class="sidebar-actions">
-          <button id="theme-toggle-btn" type="button" class="btn btn-ghost btn-sm">切换主题</button>
-          <button id="logout-btn" type="button" class="btn btn-ghost btn-sm">退出</button>
+          <button id="logout-btn" type="button" class="btn btn-ghost btn-sm">退出登录</button>
         </div>
       </div>
     </aside>
@@ -80,11 +70,17 @@
     <div class="main-column">
       <header class="topbar">
         <div class="topbar-row">
-          <div class="min-w-0">
-            <h1 id="page-title" class="page-title">总览大盘</h1>
-            <p id="page-subtitle" class="page-subtitle">实时监控已接入的 Linux / OpenWrt 节点状态、发起测速并分析回传数据</p>
+          <div class="topbar-title-wrap min-w-0">
+            <img src="/favicon.svg" alt="SpeedHub" class="brand-logo-sm mobile-only" />
+            <div class="min-w-0">
+              <h1 id="page-title" class="page-title">总览大盘</h1>
+              <p id="page-subtitle" class="page-subtitle">实时监控已接入的 Linux / OpenWrt 节点状态、出口归属与带宽测速</p>
+            </div>
           </div>
           <div class="topbar-actions">
+            <button id="theme-toggle-btn" type="button" class="btn btn-secondary" title="切换白色 / 暗色主题">
+              <span id="theme-toggle-label">暗色</span>
+            </button>
             <button id="btn-open-dispatch" type="button" class="btn btn-primary">
               <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
               <span>发起测速</span>

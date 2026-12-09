@@ -19,7 +19,10 @@ import (
 // AgentVersion is injected at build time via -ldflags.
 var AgentVersion = "v1.0.0"
 
-var reDockerBridge = regexp.MustCompile(`^br-[0-9a-f]{12}$`)
+var (
+	reDockerBridge = regexp.MustCompile(`^br-[0-9a-f]{12}$`)
+	reOpenWrtRev   = regexp.MustCompile(`\s+r[0-9]+-[0-9a-fA-F]+.*$`)
+)
 
 // CPUSampler tracks CPU usage deltas from /proc/stat.
 type CPUSampler struct {
@@ -215,10 +218,10 @@ func ReadOSInfo() string {
 			}
 		}
 		if desc != "" {
-			return desc
+			return strings.TrimSpace(reOpenWrtRev.ReplaceAllString(desc, ""))
 		}
 		if rel != "" {
-			return "OpenWrt " + rel
+			return "OpenWrt " + strings.TrimSpace(reOpenWrtRev.ReplaceAllString(rel, ""))
 		}
 		return "OpenWrt"
 	}

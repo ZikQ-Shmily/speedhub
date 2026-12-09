@@ -6,7 +6,7 @@ import (
 	"net/http"
 )
 
-//go:embed web/*
+//go:embed web
 var embeddedWebFS embed.FS
 
 func webFileServer() http.Handler {

@@ -1,12 +1,15 @@
 package hub
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
+	"openwrt-speedhub/internal/geoip"
 	"openwrt-speedhub/internal/protocol"
 	"openwrt-speedhub/internal/store"
 
@@ -39,10 +42,11 @@ type DispatchOutcome struct {
 	Message string `json:"message,omitempty"`
 }
 
-// AgentConn represents a connected OpenWrt agent WebSocket session.
+// AgentConn represents a connected OpenWrt/Linux agent WebSocket session.
 type AgentConn struct {
 	NodeID   string
 	NodeName string
+	PeerIP   string
 	conn     *websocket.Conn
 	send     chan []byte
 	closeMu  sync.Mutex
@@ -73,12 +77,14 @@ func (a *AgentConn) Close() {
 	a.closeMu.Unlock()
 }
 
-// Hub coordinates live OpenWrt WebSocket sessions, task execution, and browser SSE clients.
+// Hub coordinates live agent WebSocket sessions, task execution, egress GeoIP, and browser SSE clients.
 type Hub struct {
 	store *store.Store
+	geo   *geoip.Resolver
 
 	mu         sync.RWMutex
 	agents     map[string]*AgentConn
+	directIPs  map[string]string
 	running    map[string]*ActiveTask // keyed by node_id
 	taskDone   map[string]chan struct{}
 	sseClients map[chan []byte]struct{}
@@ -88,18 +94,21 @@ type Hub struct {
 func New(st *store.Store) *Hub {
 	return &Hub{
 		store:      st,
+		geo:        geoip.NewResolver(),
 		agents:     make(map[string]*AgentConn),
+		directIPs:  make(map[string]string),
 		running:    make(map[string]*ActiveTask),
 		taskDone:   make(map[string]chan struct{}),
 		sseClients: make(map[chan []byte]struct{}),
 	}
 }
 
-// RegisterAgent registers a new live WebSocket connection for an OpenWrt node.
-func (h *Hub) RegisterAgent(nodeID, nodeName string, conn *websocket.Conn) *AgentConn {
+// RegisterAgent registers a new live WebSocket connection for a node and triggers automatic egress refresh.
+func (h *Hub) RegisterAgent(nodeID, nodeName, peerIP string, conn *websocket.Conn) *AgentConn {
 	ac := &AgentConn{
 		NodeID:   nodeID,
 		NodeName: nodeName,
+		PeerIP:   strings.TrimSpace(peerIP),
 		conn:     conn,
 		send:     make(chan []byte, 64),
 	}
@@ -109,6 +118,8 @@ func (h *Hub) RegisterAgent(nodeID, nodeName string, conn *websocket.Conn) *Agen
 		prev.Close()
 	}
 	h.agents[nodeID] = ac
+	// Clear cached directIP so every reconnect freshly reconciles egress
+	delete(h.directIPs, nodeID)
 	h.mu.Unlock()
 
 	_ = h.store.SetNodeStatus(nodeID, "online")
@@ -117,8 +128,95 @@ func (h *Hub) RegisterAgent(nodeID, nodeName string, conn *websocket.Conn) *Agen
 		"status":  "online",
 	})
 
+	// Automatically trigger egress IP + GeoIP lookup whenever a node comes online/reconnects
+	if geoip.IsPublicIP(ac.PeerIP) {
+		go h.ReconcileEgress(nodeID, "", ac.PeerIP, "")
+	}
+
 	go h.writePump(ac)
 	return ac
+}
+
+// ReconcileEgress resolves direct and optional proxy/peer public IPs to region & ISP and persists them.
+func (h *Hub) ReconcileEgress(nodeID, directIP, peerIP, fallbackISP string) {
+	directIP = strings.TrimSpace(directIP)
+	peerIP = strings.TrimSpace(peerIP)
+
+	// Fill missing peerIP from active connection if available
+	h.mu.RLock()
+	if ac, ok := h.agents[nodeID]; ok && peerIP == "" {
+		peerIP = ac.PeerIP
+	}
+	if directIP == "" {
+		directIP = h.directIPs[nodeID]
+	}
+	h.mu.RUnlock()
+
+	// If directIP still empty, check whether DB already had a distinct valid direct public_ip
+	if directIP == "" {
+		if existing, err := h.store.GetNode(nodeID); err == nil && existing != nil {
+			if geoip.IsPublicIP(existing.PublicIP) && existing.PublicIP != peerIP {
+				directIP = existing.PublicIP
+			}
+		}
+	}
+
+	hasDirect := geoip.IsPublicIP(directIP)
+	hasPeer := geoip.IsPublicIP(peerIP)
+	if !hasDirect && !hasPeer {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	var eg store.NodeEgress
+	eg.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+
+	resolveOne := func(ip, fbISP string) (string, string, string) {
+		if info, ok := h.geo.Lookup(ctx, ip); ok {
+			return info.Region, info.ISP, info.ISPCode
+		}
+		if fbISP != "" {
+			name, code := geoip.ClassifyISP(fbISP, "")
+			return "", name, code
+		}
+		return "", "", "os"
+	}
+
+	if hasDirect && hasPeer && directIP != peerIP {
+		// Dual egress (e.g. direct domestic broadband + proxy/WSS exit)
+		eg.PublicIP = directIP
+		eg.PublicRegion, eg.PublicISP, eg.PublicISPCode = resolveOne(directIP, fallbackISP)
+
+		eg.ProxyIP = peerIP
+		eg.ProxyRegion, eg.ProxyISP, eg.ProxyISPCode = resolveOne(peerIP, "")
+	} else {
+		primaryIP := directIP
+		if !hasDirect {
+			primaryIP = peerIP
+		}
+		eg.PublicIP = primaryIP
+		eg.PublicRegion, eg.PublicISP, eg.PublicISPCode = resolveOne(primaryIP, fallbackISP)
+	}
+
+	if err := h.store.UpdateNodeEgress(nodeID, eg); err != nil {
+		log.Printf("[hub] update egress failed node=%s: %v", nodeID, err)
+		return
+	}
+
+	h.BroadcastUI("node.egress", map[string]any{
+		"node_id":           nodeID,
+		"public_ip":         eg.PublicIP,
+		"public_region":     eg.PublicRegion,
+		"public_isp":        eg.PublicISP,
+		"public_isp_code":   eg.PublicISPCode,
+		"proxy_ip":          eg.ProxyIP,
+		"proxy_region":      eg.ProxyRegion,
+		"proxy_isp":         eg.ProxyISP,
+		"proxy_isp_code":    eg.ProxyISPCode,
+		"egress_updated_at": eg.UpdatedAt,
+	})
 }
 
 // UnregisterAgent cleans up when an agent disconnects.
@@ -212,6 +310,17 @@ func (h *Hub) ServeAgentReadLoop(ac *AgentConn) {
 			var hb protocol.HeartbeatPayload
 			if err := json.Unmarshal(env.Data, &hb); err == nil {
 				_ = h.store.UpdateNodeHeartbeat(ac.NodeID, hb)
+				if geoip.IsPublicIP(hb.DirectIP) {
+					h.mu.Lock()
+					prevDirect := h.directIPs[ac.NodeID]
+					if prevDirect != hb.DirectIP {
+						h.directIPs[ac.NodeID] = hb.DirectIP
+					}
+					h.mu.Unlock()
+					if prevDirect != hb.DirectIP {
+						go h.ReconcileEgress(ac.NodeID, hb.DirectIP, ac.PeerIP, "")
+					}
+				}
 				h.BroadcastUI("node.heartbeat", map[string]any{
 					"node_id":    ac.NodeID,
 					"os_type":    hb.OSType,
@@ -291,6 +400,15 @@ func (h *Hub) HandleResult(nodeID string, res protocol.SpeedtestResult) (*store.
 	h.mu.Unlock()
 
 	if created && rec != nil {
+		// If speedtest returned a public external IP (e.g. Ookla), also refresh egress GeoIP automatically
+		if geoip.IsPublicIP(res.ExternalIP) {
+			h.mu.Lock()
+			if h.directIPs[nodeID] == "" {
+				h.directIPs[nodeID] = res.ExternalIP
+			}
+			h.mu.Unlock()
+			go h.ReconcileEgress(nodeID, res.ExternalIP, "", res.ISP)
+		}
 		// Omit bulky raw_json on SSE broadcast
 		slim := *rec
 		slim.RawJSON = ""

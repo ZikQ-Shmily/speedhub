@@ -157,6 +157,9 @@ func Enroll(configPath, serverURL, token, name, groupName string) error {
 		wanIP = ifaces[0].IP
 	}
 	_, hasOokla := DetectOokla()
+	probeCtx, probeCancel := context.WithTimeout(context.Background(), 6*time.Second)
+	directIP := ProbeDirectPublicIP(probeCtx)
+	probeCancel()
 
 	reqBody := protocol.RegisterRequest{
 		EnrollmentToken: token,
@@ -169,6 +172,7 @@ func Enroll(configPath, serverURL, token, name, groupName string) error {
 		AgentVersion:    AgentVersion,
 		HasOokla:        hasOokla,
 		WanIP:           wanIP,
+		DirectIP:        directIP,
 		Interfaces:      ifaces,
 	}
 	raw, _ := json.Marshal(reqBody)
@@ -211,6 +215,10 @@ type Client struct {
 
 	writeMu sync.Mutex
 	conn    *websocket.Conn
+
+	ipMu       sync.RWMutex
+	directIP   string
+	directIPAt time.Time
 
 	testMu  sync.Mutex
 	testing bool
@@ -282,6 +290,7 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 	log.Printf("[agent] connected to %s as node_id=%s", c.wsURL, c.cfg.NodeID)
 
 	_ = c.sendHeartbeat()
+	go c.refreshDirectIP(ctx, true)
 	go c.flushOfflineQueue()
 
 	hbInterval := time.Duration(c.cfg.HeartbeatSec) * time.Second
@@ -301,6 +310,9 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 			case <-hbDone:
 				return
 			case <-ticker.C:
+				if c.shouldRefreshDirectIP() {
+					go c.refreshDirectIP(ctx, false)
+				}
 				if err := c.sendHeartbeat(); err != nil {
 					log.Printf("[agent] heartbeat send failed: %v", err)
 					return
@@ -361,6 +373,34 @@ func (c *Client) sendEnvelope(msgType, taskID string, payload any) error {
 	return c.conn.WriteMessage(websocket.TextMessage, frame)
 }
 
+func (c *Client) getCachedDirectIP() string {
+	c.ipMu.RLock()
+	defer c.ipMu.RUnlock()
+	return c.directIP
+}
+
+func (c *Client) shouldRefreshDirectIP() bool {
+	c.ipMu.RLock()
+	defer c.ipMu.RUnlock()
+	return c.directIP == "" || time.Since(c.directIPAt) >= 15*time.Minute
+}
+
+func (c *Client) refreshDirectIP(ctx context.Context, forceHeartbeat bool) {
+	ip := ProbeDirectPublicIP(ctx)
+	if ip == "" {
+		return
+	}
+	c.ipMu.Lock()
+	changed := ip != c.directIP
+	c.directIP = ip
+	c.directIPAt = time.Now()
+	c.ipMu.Unlock()
+
+	if changed || forceHeartbeat {
+		_ = c.sendHeartbeat()
+	}
+}
+
 func (c *Client) sendHeartbeat() error {
 	ifaces := DiscoverInterfaces()
 	wanIP := ""
@@ -379,6 +419,7 @@ func (c *Client) sendHeartbeat() error {
 		AgentVersion: AgentVersion,
 		HasOokla:     hasOokla,
 		WanIP:        wanIP,
+		DirectIP:     c.getCachedDirectIP(),
 		Interfaces:   ifaces,
 	})
 }
@@ -416,6 +457,7 @@ func (c *Client) executeSpeedtest(ctx context.Context, taskID string, cmd protoc
 			c.removeQueuedResult(taskID)
 		}
 	}
+	go c.refreshDirectIP(ctx, false)
 }
 
 func (c *Client) saveQueuedResult(res protocol.SpeedtestResult) {

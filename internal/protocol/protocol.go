@@ -52,12 +52,13 @@ type RegisterRequest struct {
 	Name            string         `json:"name"`
 	GroupName       string         `json:"group_name"`
 	OSType          string         `json:"os_type"` // "openwrt" | "linux"
-	OSInfo          string         `json:"os_info"` // e.g. "OpenWrt 23.05.4" or "Ubuntu 24.04.1 LTS"
+	OSInfo          string         `json:"os_info"` // e.g. "OpenWrt 24.10.4" or "Ubuntu 24.04 LTS"
 	Model           string         `json:"model"`
 	Arch            string         `json:"arch"`
 	AgentVersion    string         `json:"agent_version"`
 	HasOokla        bool           `json:"has_ookla"`
 	WanIP           string         `json:"wan_ip"`
+	DirectIP        string         `json:"direct_ip,omitempty"`
 	Interfaces      []NetInterface `json:"interfaces"`
 }
 
@@ -79,6 +80,7 @@ type HeartbeatPayload struct {
 	AgentVersion string         `json:"agent_version,omitempty"`
 	HasOokla     bool           `json:"has_ookla"`
 	WanIP        string         `json:"wan_ip,omitempty"`
+	DirectIP     string         `json:"direct_ip,omitempty"`
 	Interfaces   []NetInterface `json:"interfaces,omitempty"`
 }
 

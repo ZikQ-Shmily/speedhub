@@ -16,6 +16,7 @@
     nodeSearch: '',
     nodeGroupFilter: 'all',
     nodeOSFilter: 'all',
+    nodeISPFilter: 'all',
     resultNodeFilter: '',
     selectedNodeIds: new Set(),
     modalSelectedIds: new Set(),
@@ -30,11 +31,18 @@
   };
 
   const navItems = [
-    { id: 'overview', label: '总览大盘', subtitle: '实时监控已接入的 Linux / OpenWrt 节点状态、发起测速并分析回传数据', icon: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>' },
-    { id: 'nodes', label: '节点管理', subtitle: '查看 Linux 主机与 OpenWrt 软路由硬件架构、系统版本与网卡，支持单台与批量测速', icon: '<rect x="2" y="4" width="20" height="6" rx="2"/><rect x="2" y="14" width="20" height="6" rx="2"/><line x1="6" y1="7" x2="6.01" y2="7"/><line x1="6" y1="17" x2="6.01" y2="17"/>' },
+    { id: 'overview', label: '总览大盘', subtitle: '实时监控已接入的 Linux / OpenWrt 节点状态、出口归属与带宽测速', icon: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>' },
+    { id: 'nodes', label: '节点管理', subtitle: '自动探测公网单/双出口 IP、地区与运营商，支持单台与批量测速', icon: '<rect x="2" y="4" width="20" height="6" rx="2"/><rect x="2" y="14" width="20" height="6" rx="2"/><line x1="6" y1="7" x2="6.01" y2="7"/><line x1="6" y1="17" x2="6.01" y2="17"/>' },
     { id: 'results', label: '测速记录', subtitle: '查看所有节点回传的历史测速结果及原始 Ookla JSON 报文', icon: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="14" y2="17"/>' },
     { id: 'deploy', label: '节点接入', subtitle: '一键生成通用接入脚本（自动适配 Linux systemd/OpenRC 与 OpenWrt procd，并安装 Ookla CLI）', icon: '<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>' }
   ];
+
+  const carrierMeta = {
+    ct: { name: '中国电信', icon: '/icons/isp-ct.png', cls: 'isp-ct', activeCls: 'active-ct' },
+    cm: { name: '中国移动', icon: '/icons/isp-cm.png', cls: 'isp-cm', activeCls: 'active-cm' },
+    cu: { name: '中国联通', icon: '/icons/isp-cu.png', cls: 'isp-cu', activeCls: 'active-cu' },
+    os: { name: '海外 / 云商', icon: '/icons/isp-os.svg', cls: 'isp-os', activeCls: 'active-os' }
+  };
 
   const chartColors = ['var(--chart-1)', 'var(--chart-2)', 'var(--chart-3)', 'var(--chart-4)', 'var(--chart-5)', 'var(--chart-6)'];
 
@@ -78,6 +86,55 @@
     if (days > 0) return `${days}天 ${hours}时`;
     if (hours > 0) return `${hours}时 ${mins}分`;
     return `${mins}分钟`;
+  }
+
+  // Strip verbose OpenWrt build hash suffixes (e.g. "OpenWrt 24.10.4 r28959-29397011cc" -> "OpenWrt 24.10.4")
+  function cleanOSLabel(osInfo, osType) {
+    const raw = (osInfo || '').trim();
+    if (!raw) return osType === 'openwrt' ? 'OpenWrt' : 'Linux';
+    return raw.replace(/\s+r\d+-[0-9a-fA-F]+.*$/, '').trim();
+  }
+
+  function inferISPCode(ispName, code) {
+    if (code && carrierMeta[code]) return code;
+    const s = (ispName || '').toLowerCase();
+    if (s.includes('电信') || s.includes('telecom') || s.includes('chinanet')) return 'ct';
+    if (s.includes('移动') || s.includes('mobile') || s.includes('cmcc') || s.includes('cmnet')) return 'cm';
+    if (s.includes('联通') || s.includes('unicom') || s.includes('cnc')) return 'cu';
+    return 'os';
+  }
+
+  function ispBadgeHtml(ispName, ispCode) {
+    const code = inferISPCode(ispName, ispCode);
+    const meta = carrierMeta[code] || carrierMeta.os;
+    const label = (ispName || '').trim() || meta.name;
+    return `<span class="isp-badge ${meta.cls}"><img src="${meta.icon}" alt="${esc(label)}" class="isp-icon" /><span>${esc(label)}</span></span>`;
+  }
+
+  function renderEgressBlockHtml(node) {
+    const hasPub = Boolean(node.public_ip);
+    const hasProxy = Boolean(node.proxy_ip && node.proxy_ip !== node.public_ip);
+    if (!hasPub) {
+      return '<span class="muted">上线后自动探测公网出口...</span>';
+    }
+    const directRow = `
+      <div class="egress-row">
+        ${hasProxy ? '<span class="tag">直连</span>' : ''}
+        <button type="button" class="ip-btn mono" data-copy-ip="${esc(node.public_ip)}" title="点击复制出口 IP">${esc(node.public_ip)}</button>
+        ${node.public_region ? `<span class="muted">${esc(node.public_region)}</span>` : ''}
+        ${node.public_isp || node.public_isp_code ? ispBadgeHtml(node.public_isp, node.public_isp_code) : ''}
+      </div>
+    `;
+    if (!hasProxy) return directRow;
+    const proxyRow = `
+      <div class="egress-row egress-row-proxy">
+        <span class="tag-warn">代理</span>
+        <button type="button" class="ip-btn mono" data-copy-ip="${esc(node.proxy_ip)}" title="点击复制代理出口 IP">${esc(node.proxy_ip)}</button>
+        ${node.proxy_region ? `<span class="muted">${esc(node.proxy_region)}</span>` : ''}
+        ${node.proxy_isp || node.proxy_isp_code ? ispBadgeHtml(node.proxy_isp, node.proxy_isp_code) : ''}
+      </div>
+    `;
+    return directRow + proxyRow;
   }
 
   function engineName(e) {
@@ -134,17 +191,23 @@
   }
 
   // ========================
-  // Theme & Auth
+  // Theme (Default White Light) & Auth
   // ========================
+  function applyTheme(theme) {
+    document.documentElement.setAttribute('data-theme', theme);
+    const lbl = document.getElementById('theme-toggle-label');
+    if (lbl) lbl.textContent = theme === 'dark' ? '白色主题' : '暗色主题';
+  }
+
   function initTheme() {
-    const saved = localStorage.getItem('speedhub_theme') || 'dark';
-    document.documentElement.setAttribute('data-theme', saved);
+    const saved = localStorage.getItem('speedhub_theme') || 'light';
+    applyTheme(saved);
   }
 
   function toggleTheme() {
-    const cur = document.documentElement.getAttribute('data-theme') || 'dark';
+    const cur = document.documentElement.getAttribute('data-theme') || 'light';
     const next = cur === 'dark' ? 'light' : 'dark';
-    document.documentElement.setAttribute('data-theme', next);
+    applyTheme(next);
     localStorage.setItem('speedhub_theme', next);
   }
 
@@ -240,6 +303,27 @@
         renderAll();
       } else {
         loadOverview();
+      }
+      return;
+    }
+    if (event === 'node.egress') {
+      const node = state.nodes.find(n => n.id === data.node_id);
+      if (node) {
+        node.public_ip = data.public_ip || '';
+        node.public_region = data.public_region || '';
+        node.public_isp = data.public_isp || '';
+        node.public_isp_code = data.public_isp_code || '';
+        node.proxy_ip = data.proxy_ip || '';
+        node.proxy_region = data.proxy_region || '';
+        node.proxy_isp = data.proxy_isp || '';
+        node.proxy_isp_code = data.proxy_isp_code || '';
+        node.egress_updated_at = data.egress_updated_at || '';
+        if (state.activeTab === 'nodes') {
+          updateCarrierCardsDom();
+          updateNodesTableBody();
+        } else if (state.activeTab === 'overview') {
+          renderMain();
+        }
       }
       return;
     }
@@ -490,6 +574,7 @@
           const r = n.latest_result;
           const busy = isNodeTesting(n.id);
           const disabled = n.status !== 'online' || busy;
+          const ifaces = (n.interfaces || []).map(i => i.name).slice(0, 3).join(' / ');
           return `
             <div class="card" style="display:flex;flex-direction:column;justify-content:space-between;gap:12px">
               <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
@@ -497,21 +582,30 @@
                   <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
                     <button type="button" class="link-btn" style="color:var(--fg);font-size:14px;font-weight:700" data-detail-node="${esc(n.id)}">${esc(n.name)}</button>
                     ${osBadgeHtml(n)}
+                    <span class="tag">${esc(n.group_name || '默认分组')}</span>
                   </div>
-                  <div class="muted" style="font-size:12px;margin-top:2px">${esc(n.os_info || n.model || n.arch || 'Linux')} ${n.isp ? '· ' + esc(n.isp) : ''}</div>
+                  <div class="muted" style="font-size:12px;margin-top:3px">${esc(cleanOSLabel(n.os_info, n.os_type))} · <span class="mono">${esc(n.arch || '-')}</span></div>
                 </div>
                 ${statusBadgeHtml(n)}
+              </div>
+
+              <div class="egress-box">
+                ${renderEgressBlockHtml(n)}
+                <div class="sidebar-card-row muted" style="padding-top:6px;border-top:1px solid var(--border)">
+                  <span class="mono">内网 ${esc(n.wan_ip || '-')}${ifaces ? ' · ' + esc(ifaces) : ''}</span>
+                  <span>${n.egress_updated_at ? fmtShortTime(n.egress_updated_at) + ' 更新' : ''}</span>
+                </div>
               </div>
 
               <div class="metrics-strip">
                 <div>
                   <div class="m-lbl">下行</div>
-                  <div class="m-val mono">${r && r.status === 'success' ? fmtNum(r.download_mbps) : '-'}</div>
+                  <div class="m-val mono" style="color:var(--chart-1)">${r && r.status === 'success' ? fmtNum(r.download_mbps) : '-'}</div>
                   <div class="m-lbl">Mbps</div>
                 </div>
                 <div>
                   <div class="m-lbl">上行</div>
-                  <div class="m-val mono">${r && r.status === 'success' ? fmtNum(r.upload_mbps) : '-'}</div>
+                  <div class="m-val mono" style="color:var(--chart-2)">${r && r.status === 'success' ? fmtNum(r.upload_mbps) : '-'}</div>
                   <div class="m-lbl">Mbps</div>
                 </div>
                 <div>
@@ -526,9 +620,12 @@
                   <span class="tag mono">${n.has_ookla ? 'Ookla 就绪' : '仅直连'}</span>
                   ${r && r.cpu_peak_pct >= 90 ? `<span class="pill pill-warn">CPU ${Math.round(r.cpu_peak_pct)}%</span>` : `<span class="muted">${r ? fmtTime(r.tested_at) : '尚未测速'}</span>`}
                 </div>
-                <button type="button" class="btn btn-primary btn-sm" ${disabled ? 'disabled' : ''} data-quick-test="${esc(n.id)}">
-                  ${busy ? '测速中...' : '立即测速'}
-                </button>
+                <div style="display:flex;gap:6px">
+                  <button type="button" class="btn btn-secondary btn-sm" data-detail-node="${esc(n.id)}">管理</button>
+                  <button type="button" class="btn btn-primary btn-sm" ${disabled ? 'disabled' : ''} data-quick-test="${esc(n.id)}">
+                    ${busy ? '测速中...' : '立即测速'}
+                  </button>
+                </div>
               </div>
             </div>
           `;
@@ -589,13 +686,43 @@
     `;
   }
 
+  function buildCarrierCardsHtml() {
+    const counts = { ct: 0, cm: 0, cu: 0, os: 0 };
+    state.nodes.forEach(n => {
+      if (!n.public_ip && !n.public_isp && !n.public_isp_code) return;
+      const code = inferISPCode(n.public_isp, n.public_isp_code);
+      if (counts[code] !== undefined) counts[code]++;
+    });
+    return ['ct', 'cm', 'cu', 'os'].map(code => {
+      const m = carrierMeta[code];
+      const active = state.nodeISPFilter === code;
+      return `
+        <button type="button" class="carrier-card ${active ? m.activeCls : ''}" data-isp-filter="${code}">
+          <span class="carrier-card-left">
+            <img src="${m.icon}" alt="${m.name}" class="isp-icon-lg" />
+            <span>${m.name}</span>
+          </span>
+          <span class="carrier-card-count">${counts[code]} 个节点</span>
+        </button>
+      `;
+    }).join('');
+  }
+
+  function updateCarrierCardsDom() {
+    const el = document.getElementById('carrier-cards-wrap');
+    if (el) el.innerHTML = buildCarrierCardsHtml();
+  }
+
   function buildNodesRowsHtml() {
     const q = state.nodeSearch.trim().toLowerCase();
     const list = state.nodes.filter(n => {
       const okGroup = state.nodeGroupFilter === 'all' || n.group_name === state.nodeGroupFilter;
       const okOS = state.nodeOSFilter === 'all' || (n.os_type || 'linux') === state.nodeOSFilter;
-      const okSearch = !q || (n.name || '').toLowerCase().includes(q) || (n.model || '').toLowerCase().includes(q) || (n.os_info || '').toLowerCase().includes(q) || (n.wan_ip || '').includes(q);
-      return okGroup && okOS && okSearch;
+      const nodeISPCode = (n.public_ip || n.public_isp || n.public_isp_code) ? inferISPCode(n.public_isp, n.public_isp_code) : '';
+      const okISP = state.nodeISPFilter === 'all' || nodeISPCode === state.nodeISPFilter;
+      const hay = `${n.name || ''} ${n.os_info || ''} ${n.group_name || ''} ${n.public_ip || ''} ${n.public_region || ''} ${n.public_isp || ''} ${n.proxy_ip || ''} ${n.proxy_region || ''} ${n.proxy_isp || ''} ${n.wan_ip || ''}`.toLowerCase();
+      const okSearch = !q || hay.includes(q);
+      return okGroup && okOS && okISP && okSearch;
     });
 
     if (list.length === 0) {
@@ -612,31 +739,31 @@
           <td><input type="checkbox" ${checked ? 'checked' : ''} ${n.status !== 'online' ? 'disabled' : ''} data-select-node="${esc(n.id)}" /></td>
           <td>
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-              <button type="button" class="link-btn" style="color:var(--fg);font-weight:700" data-detail-node="${esc(n.id)}">${esc(n.name)}</button>
+              <button type="button" class="link-btn" style="color:var(--fg);font-weight:700;font-size:13px" data-detail-node="${esc(n.id)}">${esc(n.name)}</button>
               ${osBadgeHtml(n)}
               <span class="tag">${esc(n.group_name || '默认分组')}</span>
             </div>
-            <div class="muted" style="margin-top:2px">${esc(n.os_info || '-')} · ${esc(n.model || '-')} · <span class="mono">${esc(n.arch || '-')}</span></div>
+            <div class="muted" style="margin-top:3px">${esc(cleanOSLabel(n.os_info, n.os_type))} · <span class="mono">${esc(n.arch || '-')}</span></div>
           </td>
           <td>
-            <div>${statusBadgeHtml(n)}</div>
-            <div class="muted mono" style="margin-top:4px">${n.has_ookla ? 'Ookla CLI' : '无 Ookla'} · ${esc(n.agent_version || '')}</div>
+            ${renderEgressBlockHtml(n)}
           </td>
           <td>
-            <div class="mono">${esc(n.wan_ip || '-')}</div>
+            <div class="mono muted">${esc(n.wan_ip || '-')}</div>
             <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px">
               ${ifaces.map(i => `<span class="tag mono">${esc(i.name)}</span>`).join('')}
             </div>
           </td>
           <td class="mono">
             ${r && r.status === 'success'
-              ? `<div>↓ ${fmtNum(r.download_mbps)}M &nbsp; ↑ ${fmtNum(r.upload_mbps)}M</div><div class="muted" style="margin-top:2px">Ping ${fmtNum(r.ping_ms)}ms · ${fmtTime(r.tested_at)}</div>`
+              ? `<div>↓ <strong style="color:var(--chart-1)">${fmtNum(r.download_mbps)}M</strong> &nbsp; ↑ <strong style="color:var(--chart-2)">${fmtNum(r.upload_mbps)}M</strong></div><div class="muted" style="margin-top:3px">Ping ${fmtNum(r.ping_ms)}ms · ${fmtTime(r.tested_at)}</div>`
               : '<span class="muted">暂无成功记录</span>'}
           </td>
           <td class="mono">
+            <div>${statusBadgeHtml(n)}</div>
             ${n.status === 'online'
-              ? `<div>CPU ${fmtNum(n.cpu_pct)}% · RAM ${fmtNum(n.mem_pct)}%</div><div class="muted" style="margin-top:2px">运行 ${fmtUptime(n.uptime_sec)}</div>`
-              : `<span class="muted">最后在线 ${fmtTime(n.last_seen_at)}</span>`}
+              ? `<div class="muted" style="margin-top:4px">CPU ${fmtNum(n.cpu_pct)}% · RAM ${fmtNum(n.mem_pct)}%</div><div class="muted" style="margin-top:2px">运行 ${fmtUptime(n.uptime_sec)}</div>`
+              : `<div class="muted" style="margin-top:4px">最后在线 ${fmtTime(n.last_seen_at)}</div>`}
           </td>
           <td class="text-right" style="white-space:nowrap">
             <button type="button" class="btn btn-secondary btn-sm" data-detail-node="${esc(n.id)}">管理</button>
@@ -662,10 +789,14 @@
     const selCount = [...state.selectedNodeIds].filter(id => state.nodes.some(n => n.id === id && n.status === 'online')).length;
 
     return `
+      <section id="carrier-cards-wrap" class="carrier-cards-grid">
+        ${buildCarrierCardsHtml()}
+      </section>
+
       <section class="card-flush">
         <div class="toolbar">
           <div class="toolbar-left">
-            <input id="node-search-input" type="text" class="search-input" value="${esc(state.nodeSearch)}" placeholder="搜索节点名 / 系统 / 型号 / IP..." />
+            <input id="node-search-input" type="text" class="search-input" value="${esc(state.nodeSearch)}" placeholder="搜索节点 / 出口 IP / 城市 / 运营商..." />
             <div class="filter-pills">
               <button type="button" class="btn btn-sm ${state.nodeOSFilter === 'all' ? 'btn-primary' : 'btn-secondary'}" data-os-filter="all">全部系统</button>
               <button type="button" class="btn btn-sm ${state.nodeOSFilter === 'linux' ? 'btn-primary' : 'btn-secondary'}" data-os-filter="linux">Linux</button>
@@ -678,6 +809,7 @@
                 </button>
               `).join('')}
             </div>
+            ${state.nodeISPFilter !== 'all' ? '<button type="button" class="btn btn-sm btn-ghost" data-isp-filter="all">清除运营商筛选</button>' : ''}
           </div>
           <div style="display:flex;align-items:center;gap:10px;font-size:12px">
             <span class="muted">已选 <strong id="nodes-selected-count" style="color:var(--fg)">${selCount}</strong> 台在线节点</span>
@@ -689,11 +821,11 @@
             <thead>
               <tr>
                 <th style="width:40px">选</th>
-                <th>节点名称 / 系统与硬件</th>
-                <th>状态 / 引擎</th>
-                <th>出口 IP / 接口</th>
+                <th>节点名称 / 系统</th>
+                <th>公网出口 IP · 地区 · 运营商</th>
+                <th>内网 IP / 网卡</th>
                 <th>最近测速 (↓ / ↑ / Ping)</th>
-                <th>实时负载 / 运行时长</th>
+                <th>状态 / 负载</th>
                 <th class="text-right">操作</th>
               </tr>
             </thead>
@@ -916,7 +1048,7 @@ rm -f /etc/init.d/speedhub-agent /usr/bin/speedhub-agent /etc/config/speedhub-ag
           <input type="checkbox" ${picked ? 'checked' : ''} data-modal-node="${esc(n.id)}" />
           <div class="min-w-0">
             <div style="font-weight:600">${esc(n.name)}</div>
-            <div class="muted">${n.has_ookla ? 'Ookla 就绪' : '仅 VPS 直连'} · ${esc((n.interfaces || []).map(i => i.name).slice(0, 2).join(', ') || '默认出口')}</div>
+            <div class="muted">${esc(n.public_region || n.public_ip || '在线')} · ${n.has_ookla ? 'Ookla' : '直连'}</div>
           </div>
         </label>
       `;
@@ -955,22 +1087,56 @@ rm -f /etc/init.d/speedhub-agent /usr/bin/speedhub-agent /etc/config/speedhub-ag
     document.getElementById('detail-modal-title').textContent = `节点管理 · ${n.name}`;
     const body = document.getElementById('detail-modal-body');
     const ifaces = n.interfaces || [];
+    const hasProxy = Boolean(n.proxy_ip && n.proxy_ip !== n.public_ip);
+
     body.innerHTML = `
       <div class="grid-2">
         <div class="card" style="padding:12px">
-          <div class="muted" style="font-size:12px">系统与硬件信息</div>
-          <div style="font-weight:700;margin-top:4px;display:flex;align-items:center;gap:6px">${esc(n.os_info || '-')} ${osBadgeHtml(n)}</div>
-          <div class="muted mono" style="font-size:12px;margin-top:2px">${esc(n.model || '-')} · ${esc(n.arch || '-')}</div>
+          <div class="muted" style="font-size:12px">系统与架构</div>
+          <div style="font-weight:700;margin-top:4px;display:flex;align-items:center;gap:6px">${esc(cleanOSLabel(n.os_info, n.os_type))} ${osBadgeHtml(n)}</div>
+          <div class="muted mono" style="font-size:12px;margin-top:3px">${esc(n.arch || '-')} · 运行 ${fmtUptime(n.uptime_sec)}</div>
         </div>
         <div class="card" style="padding:12px">
           <div class="muted" style="font-size:12px">连接与引擎状态</div>
           <div style="margin-top:4px;display:flex;gap:6px;align-items:center">${statusBadgeHtml(n)} <span class="tag mono">${n.has_ookla ? 'Ookla CLI' : '未装 Ookla'}</span></div>
-          <div class="muted" style="font-size:12px;margin-top:4px">WAN: ${esc(n.wan_ip || '-')}</div>
+          <div class="muted" style="font-size:12px;margin-top:4px">出口更新：${n.egress_updated_at ? fmtTime(n.egress_updated_at) : '上线自动探测'}</div>
         </div>
       </div>
 
       <div class="field">
-        <label>已上报网络接口（点击可指定单条线路测速）</label>
+        <label>公网出口信息（节点重连与测速后自动更新）</label>
+        ${n.public_ip ? `
+          <div class="${hasProxy ? 'grid-2' : ''}">
+            <div class="egress-box">
+              <div class="sidebar-card-row">
+                <span class="muted">${hasProxy ? '直连出口 IP' : '公网出口 IP'}</span>
+                <button type="button" class="link-btn" data-modal-copy="${esc(n.public_ip)}">复制</button>
+              </div>
+              <div class="mono" style="font-size:14px;font-weight:700">${esc(n.public_ip)}</div>
+              <div class="egress-row">
+                <span>${esc(n.public_region || '-')}</span>
+                ${n.public_isp || n.public_isp_code ? ispBadgeHtml(n.public_isp, n.public_isp_code) : ''}
+              </div>
+            </div>
+            ${hasProxy ? `
+              <div class="egress-box">
+                <div class="sidebar-card-row">
+                  <span class="tag-warn">代理 / 连接出口 IP</span>
+                  <button type="button" class="link-btn" data-modal-copy="${esc(n.proxy_ip)}">复制</button>
+                </div>
+                <div class="mono" style="font-size:14px;font-weight:700">${esc(n.proxy_ip)}</div>
+                <div class="egress-row">
+                  <span>${esc(n.proxy_region || '-')}</span>
+                  ${n.proxy_isp || n.proxy_isp_code ? ispBadgeHtml(n.proxy_isp, n.proxy_isp_code) : ''}
+                </div>
+              </div>
+            ` : ''}
+          </div>
+        ` : '<div class="egress-box muted">暂未探测到公网出口（节点上线重连后将自动获取）</div>'}
+      </div>
+
+      <div class="field">
+        <label>本地内网网卡接口（点击可指定单条线路测速）</label>
         <div style="display:flex;flex-wrap:wrap;gap:8px">
           ${ifaces.length === 0 ? '<span class="muted">暂无接口信息</span>' : ifaces.map(i => `
             <div class="tag" style="padding:5px 9px;display:inline-flex;align-items:center;gap:8px">
@@ -1001,6 +1167,10 @@ rm -f /etc/init.d/speedhub-agent /usr/bin/speedhub-agent /etc/config/speedhub-ag
     `;
 
     document.getElementById('detail-modal').classList.remove('hidden');
+
+    body.querySelectorAll('[data-modal-copy]').forEach(btn => {
+      btn.addEventListener('click', () => copyText(btn.getAttribute('data-modal-copy'), '出口 IP 已复制'));
+    });
 
     body.querySelectorAll('[data-iface-test]').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -1079,6 +1249,12 @@ rm -f /etc/init.d/speedhub-agent /usr/bin/speedhub-agent /etc/config/speedhub-ag
     };
 
     main.addEventListener('click', async e => {
+      const copyIpBtn = e.target.closest('[data-copy-ip]');
+      if (copyIpBtn) {
+        copyText(copyIpBtn.getAttribute('data-copy-ip'), '已复制出口 IP');
+        return;
+      }
+
       const tabBtn = e.target.closest('[data-tab]');
       if (tabBtn) {
         state.activeTab = tabBtn.getAttribute('data-tab');
@@ -1105,6 +1281,14 @@ rm -f /etc/init.d/speedhub-agent /usr/bin/speedhub-agent /etc/config/speedhub-ag
       const detailBtn = e.target.closest('[data-detail-node]');
       if (detailBtn) {
         openNodeDetailModal(detailBtn.getAttribute('data-detail-node'));
+        return;
+      }
+
+      const ispBtn = e.target.closest('[data-isp-filter]');
+      if (ispBtn) {
+        const val = ispBtn.getAttribute('data-isp-filter');
+        state.nodeISPFilter = (val === 'all' || state.nodeISPFilter === val) ? 'all' : val;
+        renderMain();
         return;
       }
 
