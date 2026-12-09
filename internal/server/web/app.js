@@ -880,7 +880,6 @@ rm -f /etc/init.d/speedhub-agent /usr/bin/speedhub-agent /etc/config/speedhub-ag
     else if (state.activeTab === 'nodes') el.innerHTML = renderNodes();
     else if (state.activeTab === 'results') el.innerHTML = renderResults();
     else if (state.activeTab === 'deploy') el.innerHTML = renderDeploy();
-    bindMainListeners();
   }
 
   function renderAll() {
@@ -1069,110 +1068,78 @@ rm -f /etc/init.d/speedhub-agent /usr/bin/speedhub-agent /etc/config/speedhub-ag
   }
 
   // ========================
-  // Event Binding
+  // Event Delegation (resilient to SSE / partial DOM re-renders)
   // ========================
-  function bindMainListeners() {
+  function initMainEventDelegation() {
     const main = document.getElementById('main-content');
 
-    main.querySelectorAll('[data-tab]').forEach(btn => {
-      btn.addEventListener('click', () => {
-        state.activeTab = btn.getAttribute('data-tab');
-        renderNav();
-        renderMain();
-      });
-    });
-
-    main.querySelectorAll('[data-chart-metric]').forEach(btn => {
-      btn.addEventListener('click', () => {
-        state.chartMetric = btn.getAttribute('data-chart-metric');
-        renderMain();
-      });
-    });
-
-    const chartSel = document.getElementById('chart-node-select');
-    if (chartSel) {
-      chartSel.addEventListener('change', () => {
-        state.chartNodeFilter = chartSel.value;
-        renderMain();
-      });
-    }
-
-    main.querySelectorAll('[data-quick-test]').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const id = btn.getAttribute('data-quick-test');
-        const n = state.nodes.find(x => x.id === id);
-        dispatchSpeedtest([id], { engine: n && !n.has_ookla ? 'http_direct' : 'ookla' });
-      });
-    });
-
-    main.querySelectorAll('[data-detail-node]').forEach(btn => {
-      btn.addEventListener('click', () => openNodeDetailModal(btn.getAttribute('data-detail-node')));
-    });
-
-    main.querySelectorAll('[data-os-filter]').forEach(btn => {
-      btn.addEventListener('click', () => {
-        state.nodeOSFilter = btn.getAttribute('data-os-filter');
-        renderMain();
-      });
-    });
-
-    main.querySelectorAll('[data-group-filter]').forEach(btn => {
-      btn.addEventListener('click', () => {
-        state.nodeGroupFilter = btn.getAttribute('data-group-filter');
-        renderMain();
-      });
-    });
-
-    const searchInput = document.getElementById('node-search-input');
-    if (searchInput) {
-      searchInput.addEventListener('input', () => {
-        state.nodeSearch = searchInput.value;
-        updateNodesTableBody();
-        bindNodesTbodyEvents();
-      });
-    }
-
-    bindNodesTbodyEvents();
-
-    const batchSelBtn = document.getElementById('btn-batch-selected');
-    if (batchSelBtn) {
-      batchSelBtn.addEventListener('click', () => openDispatchModal([...state.selectedNodeIds]));
-    }
-
-    const resSel = document.getElementById('result-node-select');
-    if (resSel) {
-      resSel.addEventListener('change', () => {
-        state.resultNodeFilter = resSel.value;
-        renderMain();
-      });
-    }
-
-    main.querySelectorAll('[data-raw-result]').forEach(btn => {
-      btn.addEventListener('click', () => openRawResultModal(btn.getAttribute('data-raw-result')));
-    });
-
-    // Deploy tab controls
-    const depName = document.getElementById('dep-name');
-    const depGroup = document.getElementById('dep-group');
-    const depOokla = document.getElementById('dep-ookla');
-    const depSudo = document.getElementById('dep-sudo');
     const updateDeployPre = () => {
       const pre = document.getElementById('deploy-cmd-pre');
       if (pre) pre.textContent = buildInstallCommand();
     };
-    if (depName) depName.addEventListener('input', () => { state.deploy.nodeName = depName.value; updateDeployPre(); });
-    if (depGroup) depGroup.addEventListener('input', () => { state.deploy.groupName = depGroup.value; updateDeployPre(); });
-    if (depOokla) depOokla.addEventListener('change', () => { state.deploy.withOokla = depOokla.checked; updateDeployPre(); });
-    if (depSudo) depSudo.addEventListener('change', () => { state.deploy.useSudo = depSudo.checked; updateDeployPre(); });
 
-    const copyInstallBtn = document.getElementById('btn-copy-install');
-    if (copyInstallBtn) {
-      copyInstallBtn.addEventListener('click', () => copyText(buildInstallCommand(), '一键安装命令已复制'));
-    }
+    main.addEventListener('click', async e => {
+      const tabBtn = e.target.closest('[data-tab]');
+      if (tabBtn) {
+        state.activeTab = tabBtn.getAttribute('data-tab');
+        renderNav();
+        renderMain();
+        return;
+      }
 
-    const rotateBtn = document.getElementById('btn-rotate-token');
-    if (rotateBtn) {
-      rotateBtn.addEventListener('click', async () => {
+      const metricBtn = e.target.closest('[data-chart-metric]');
+      if (metricBtn) {
+        state.chartMetric = metricBtn.getAttribute('data-chart-metric');
+        renderMain();
+        return;
+      }
+
+      const quickBtn = e.target.closest('[data-quick-test]');
+      if (quickBtn && !quickBtn.disabled) {
+        const id = quickBtn.getAttribute('data-quick-test');
+        const n = state.nodes.find(x => x.id === id);
+        dispatchSpeedtest([id], { engine: n && !n.has_ookla ? 'http_direct' : 'ookla' });
+        return;
+      }
+
+      const detailBtn = e.target.closest('[data-detail-node]');
+      if (detailBtn) {
+        openNodeDetailModal(detailBtn.getAttribute('data-detail-node'));
+        return;
+      }
+
+      const osBtn = e.target.closest('[data-os-filter]');
+      if (osBtn) {
+        state.nodeOSFilter = osBtn.getAttribute('data-os-filter');
+        renderMain();
+        return;
+      }
+
+      const groupBtn = e.target.closest('[data-group-filter]');
+      if (groupBtn) {
+        state.nodeGroupFilter = groupBtn.getAttribute('data-group-filter');
+        renderMain();
+        return;
+      }
+
+      const batchBtn = e.target.closest('#btn-batch-selected');
+      if (batchBtn && !batchBtn.disabled) {
+        openDispatchModal([...state.selectedNodeIds]);
+        return;
+      }
+
+      const rawBtn = e.target.closest('[data-raw-result]');
+      if (rawBtn) {
+        openRawResultModal(rawBtn.getAttribute('data-raw-result'));
+        return;
+      }
+
+      if (e.target.closest('#btn-copy-install')) {
+        copyText(buildInstallCommand(), '一键安装命令已复制');
+        return;
+      }
+
+      if (e.target.closest('#btn-rotate-token')) {
         if (!window.confirm('轮换令牌后旧令牌将立即失效（已接入节点不受影响），确认继续？')) return;
         try {
           const resp = await api('/api/v1/enrollment-token/rotate', {
@@ -1185,33 +1152,64 @@ rm -f /etc/init.d/speedhub-agent /usr/bin/speedhub-agent /etc/config/speedhub-ag
         } catch (err) {
           toast(err.message, 'err');
         }
-      });
-    }
-  }
+      }
+    });
 
-  function bindNodesTbodyEvents() {
-    const tb = document.getElementById('nodes-tbody');
-    if (!tb) return;
-    tb.querySelectorAll('[data-select-node]').forEach(cb => {
-      cb.addEventListener('change', () => {
-        const id = cb.getAttribute('data-select-node');
-        if (cb.checked) state.selectedNodeIds.add(id);
+    main.addEventListener('change', e => {
+      const target = e.target;
+      if (target.id === 'chart-node-select') {
+        state.chartNodeFilter = target.value;
+        renderMain();
+        return;
+      }
+      if (target.id === 'result-node-select') {
+        state.resultNodeFilter = target.value;
+        renderMain();
+        return;
+      }
+      if (target.matches('[data-select-node]')) {
+        const id = target.getAttribute('data-select-node');
+        if (target.checked) state.selectedNodeIds.add(id);
         else state.selectedNodeIds.delete(id);
         updateNodesTableBody();
-        bindNodesTbodyEvents();
-      });
+        return;
+      }
+      if (target.id === 'dep-ookla') {
+        state.deploy.withOokla = target.checked;
+        updateDeployPre();
+        return;
+      }
+      if (target.id === 'dep-sudo') {
+        state.deploy.useSudo = target.checked;
+        updateDeployPre();
+      }
     });
-    tb.querySelectorAll('[data-detail-node]').forEach(btn => {
-      btn.addEventListener('click', () => openNodeDetailModal(btn.getAttribute('data-detail-node')));
-    });
-    tb.querySelectorAll('[data-quick-test]').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const id = btn.getAttribute('data-quick-test');
-        const n = state.nodes.find(x => x.id === id);
-        dispatchSpeedtest([id], { engine: n && !n.has_ookla ? 'http_direct' : 'ookla' });
-      });
+
+    main.addEventListener('input', e => {
+      const target = e.target;
+      if (target.id === 'node-search-input') {
+        state.nodeSearch = target.value;
+        updateNodesTableBody();
+        return;
+      }
+      if (target.id === 'dep-name') {
+        state.deploy.nodeName = target.value;
+        updateDeployPre();
+        return;
+      }
+      if (target.id === 'dep-group') {
+        state.deploy.groupName = target.value;
+        updateDeployPre();
+      }
     });
   }
+
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') {
+      document.getElementById('dispatch-modal').classList.add('hidden');
+      document.getElementById('detail-modal').classList.add('hidden');
+    }
+  });
 
   // Global Listeners
   document.addEventListener('click', e => {
@@ -1297,6 +1295,7 @@ rm -f /etc/init.d/speedhub-agent /usr/bin/speedhub-agent /etc/config/speedhub-ag
     }
   });
 
+  initMainEventDelegation();
   initTheme();
   checkAuth();
 })();
