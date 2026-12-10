@@ -114,6 +114,14 @@ func ClassifyISP(rawISP, rawAS string) (string, string) {
 		return "AT&T", "os"
 	case hasASN(combined, "2914", "4713", "9607", "4716") || containsAny(combined, "nippon telegraph", "ntt communications", "ntt america", "ntt east", "ntt west", "ntt docomo") || hasWord(combined, "ntt"):
 		return "NTT", "os"
+	case hasASN(combined, "45102", "37963", "24429", "134963") || containsAny(combined, "alibaba", "aliyun", "alicloud", "阿里云"):
+		return "阿里云", "os"
+	case hasASN(combined, "906", "54574") || containsAny(combined, "dmit cloud", "dmit inc", "dmit.io") || hasWord(combined, "dmit"):
+		return "DMIT", "os"
+	case hasASN(combined, "31898") || containsAny(combined, "oracle cloud", "oracle corporation") || hasWord(combined, "oracle"):
+		return "Oracle Cloud", "os"
+	case hasASN(combined, "979", "209605") || containsAny(combined, "netlab"):
+		return "NetLab", "os"
 	}
 
 	// Strict Mainland China Big 3 matching (never match bare "telecom" / "电信" / "mobile" / "移动")

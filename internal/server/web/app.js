@@ -57,7 +57,11 @@
     orange:  { icon: `${assetPrefix}/icons/isp-orange.png`,  cls: 'isp-orange',  imgCls: 'isp-icon',                        w: 15, h: 15 },
     telstra: { icon: `${assetPrefix}/icons/isp-telstra.png`, cls: 'isp-telstra', imgCls: 'isp-icon isp-icon-lift',          w: 15, h: 15 },
     att:     { icon: `${assetPrefix}/icons/isp-att.png`,     cls: 'isp-att',     imgCls: 'isp-icon',                        w: 15, h: 15 },
-    ntt:     { icon: `${assetPrefix}/icons/isp-ntt.png`,     cls: 'isp-ntt',     imgCls: 'isp-icon isp-icon-lift',          w: 15, h: 15 }
+    ntt:     { icon: `${assetPrefix}/icons/isp-ntt.png`,     cls: 'isp-ntt',     imgCls: 'isp-icon isp-icon-lift',          w: 15, h: 15 },
+    aliyun:  { icon: `${assetPrefix}/icons/isp-aliyun.png`,  cls: 'isp-aliyun',  imgCls: 'isp-icon-wide',                   w: 22, h: 14 },
+    dmit:    { icon: `${assetPrefix}/icons/isp-dmit.png`,    cls: 'isp-dmit',    imgCls: 'isp-icon',                        w: 15, h: 15 },
+    oracle:  { icon: `${assetPrefix}/icons/isp-oracle.png`,  cls: 'isp-oracle',  imgCls: 'isp-icon-wide',                   w: 22, h: 14 },
+    netlab:  { icon: `${assetPrefix}/icons/isp-netlab.png`,  cls: 'isp-netlab',  imgCls: 'isp-icon-wide isp-icon-invert',   w: 42, h: 13 }
   };
 
   const chartColors = ['var(--chart-1)', 'var(--chart-2)', 'var(--chart-3)', 'var(--chart-4)', 'var(--chart-5)', 'var(--chart-6)'];
@@ -138,6 +142,10 @@
     if (s.includes('telstra')) return carrierBrandIcons.telstra;
     if (s.includes('at&t') || s.includes('att services') || s.includes('att mobility')) return carrierBrandIcons.att;
     if (/\bntt\b/.test(s) || s.includes('nippon telegraph')) return carrierBrandIcons.ntt;
+    if (s.includes('阿里云') || s.includes('alibaba') || s.includes('aliyun') || s.includes('alicloud')) return carrierBrandIcons.aliyun;
+    if (/\bdmit\b/.test(s)) return carrierBrandIcons.dmit;
+    if (/\boracle\b/.test(s) || s.includes('甲骨文')) return carrierBrandIcons.oracle;
+    if (s.includes('netlab')) return carrierBrandIcons.netlab;
     const code = inferISPCode(ispName, ispCode);
     const meta = carrierMeta[code] || carrierMeta.os;
     return { icon: meta.icon, cls: meta.cls, imgCls: 'isp-icon', w: 15, h: 15 };

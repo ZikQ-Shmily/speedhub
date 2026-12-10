@@ -32,6 +32,10 @@
   --isp-telstra: #1d4ed8;
   --isp-att: #0284c7;
   --isp-ntt: #004ea2;
+  --isp-aliyun: #ea580c;
+  --isp-dmit: #0066ff;
+  --isp-oracle: #c74634;
+  --isp-netlab: #334155;
 }
 
 /* Dark Theme */
@@ -68,6 +72,10 @@
   --isp-telstra: #818cf8;
   --isp-att: #38bdf8;
   --isp-ntt: #60a5fa;
+  --isp-aliyun: #fb923c;
+  --isp-dmit: #60a5fa;
+  --isp-oracle: #f87171;
+  --isp-netlab: #cbd5e1;
 }
 
 * { box-sizing: border-box; }
@@ -191,6 +199,7 @@ input:focus, select:focus { border-color: var(--primary); }
 .isp-icon { width: 15px; height: 15px; object-fit: contain; flex-shrink: 0; display: inline-block; }
 .isp-icon-wide { height: 14px; width: auto; max-width: 56px; object-fit: contain; flex-shrink: 0; display: inline-block; }
 [data-theme="dark"] .isp-icon-darkchip { background: rgba(255, 255, 255, 0.92); padding: 1px 4px; border-radius: 4px; height: 16px; }
+[data-theme="dark"] .isp-icon-invert { filter: brightness(0) invert(0.92); }
 [data-theme="dark"] .isp-icon-lift { filter: brightness(1.22) saturate(1.1); }
 .isp-icon-lg { width: 19px; height: 19px; object-fit: contain; flex-shrink: 0; display: inline-block; }
 .isp-badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px; height: 24px; border-radius: 6px; font-size: 12px; font-weight: 600; white-space: nowrap; }
@@ -205,6 +214,10 @@ input:focus, select:focus { border-color: var(--primary); }
 .isp-telstra { background: color-mix(in srgb, var(--isp-telstra) 10%, transparent); color: var(--isp-telstra); border: 1px solid color-mix(in srgb, var(--isp-telstra) 28%, transparent); }
 .isp-att { background: color-mix(in srgb, var(--isp-att) 10%, transparent); color: var(--isp-att); border: 1px solid color-mix(in srgb, var(--isp-att) 28%, transparent); }
 .isp-ntt { background: color-mix(in srgb, var(--isp-ntt) 10%, transparent); color: var(--isp-ntt); border: 1px solid color-mix(in srgb, var(--isp-ntt) 28%, transparent); }
+.isp-aliyun { background: color-mix(in srgb, var(--isp-aliyun) 10%, transparent); color: var(--isp-aliyun); border: 1px solid color-mix(in srgb, var(--isp-aliyun) 28%, transparent); }
+.isp-dmit { background: color-mix(in srgb, var(--isp-dmit) 10%, transparent); color: var(--isp-dmit); border: 1px solid color-mix(in srgb, var(--isp-dmit) 28%, transparent); }
+.isp-oracle { background: color-mix(in srgb, var(--isp-oracle) 10%, transparent); color: var(--isp-oracle); border: 1px solid color-mix(in srgb, var(--isp-oracle) 28%, transparent); }
+.isp-netlab { background: color-mix(in srgb, var(--isp-netlab) 10%, transparent); color: var(--isp-netlab); border: 1px solid color-mix(in srgb, var(--isp-netlab) 28%, transparent); }
 
 /* Egress Stack & Aligned Table Grid */
 .egress-stack { display: flex; flex-direction: column; }

@@ -31,6 +31,10 @@ func computeWebAssetVersion(sub fs.FS) string {
 		"icons/isp-telstra.png",
 		"icons/isp-att.png",
 		"icons/isp-ntt.png",
+		"icons/isp-aliyun.png",
+		"icons/isp-dmit.png",
+		"icons/isp-oracle.png",
+		"icons/isp-netlab.png",
 	} {
 		if b, err := fs.ReadFile(sub, name); err == nil {
 			_, _ = h.Write([]byte(name))
