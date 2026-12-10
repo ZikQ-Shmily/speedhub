@@ -81,6 +81,7 @@ type ooklaLine struct {
 	Type       string  `json:"type"`
 	Level      string  `json:"level"`
 	Message    string  `json:"message"`
+	Error      string  `json:"error"`
 	ISP        string  `json:"isp"`
 	PacketLoss float64 `json:"packetLoss"`
 	Ping       *struct {
@@ -177,6 +178,9 @@ func runOokla(ctx context.Context, taskID string, cmd protocol.SpeedtestCommand,
 			continue
 		}
 
+		if ev.Error != "" {
+			lastError = ev.Error
+		}
 		switch ev.Type {
 		case "log":
 			if strings.EqualFold(ev.Level, "error") && ev.Message != "" {
@@ -248,7 +252,7 @@ func runOokla(ctx context.Context, taskID string, cmd protocol.SpeedtestCommand,
 	if finalEvent == nil {
 		msg := lastError
 		if msg == "" {
-			msg = strings.TrimSpace(stderrBuf.String())
+			msg = extractOoklaStderrError(stderrBuf.String())
 		}
 		if msg == "" && waitErr != nil {
 			msg = waitErr.Error()
@@ -529,4 +533,55 @@ func calcPingAndJitter(rtts []float64) (float64, float64) {
 		diffSum += math.Abs(rtts[i] - rtts[i-1])
 	}
 	return round2(avg), round2(diffSum / float64(len(rtts)-1))
+}
+
+// extractOoklaStderrError strips Ookla CLI's verbose EULA/GDPR license notice banner
+// and extracts the actual concise error line (capped at 240 runes).
+func extractOoklaStderrError(raw string) string {
+	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	inBanner := false
+	var candidates []string
+	var errorLines []string
+
+	for _, ln := range lines {
+		t := strings.TrimSpace(ln)
+		if t == "" {
+			continue
+		}
+		if strings.Trim(t, "=") == "" && len(t) >= 10 {
+			inBanner = !inBanner
+			continue
+		}
+		low := strings.ToLower(t)
+		if idx := strings.Index(low, "[error]"); idx >= 0 {
+			msg := strings.TrimSpace(t[idx+len("[error]"):])
+			if msg != "" {
+				errorLines = append(errorLines, msg)
+			}
+			continue
+		}
+		if inBanner {
+			continue
+		}
+		if strings.Contains(low, "you may only use this speedtest") ||
+			strings.Contains(low, "end user license agreement") ||
+			strings.Contains(low, "license acceptance recorded") ||
+			strings.Contains(low, "speedtest.net/about/") ||
+			strings.Contains(low, "gdpr") {
+			continue
+		}
+		candidates = append(candidates, t)
+	}
+
+	out := ""
+	if len(errorLines) > 0 {
+		out = errorLines[len(errorLines)-1]
+	} else if len(candidates) > 0 {
+		out = candidates[len(candidates)-1]
+	}
+	out = strings.Join(strings.Fields(out), " ")
+	if runes := []rune(out); len(runes) > 240 {
+		out = string(runes[:240]) + "..."
+	}
+	return out
 }

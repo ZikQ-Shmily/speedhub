@@ -216,6 +216,22 @@
     return map[p] || p || '执行中';
   }
 
+  // Strip Ookla CLI EULA/GDPR license notice banner from legacy or verbose error messages.
+  function summarizeErrorMsg(raw, status) {
+    let s = String(raw || '').trim();
+    if (!s) return status === 'timeout' ? '测速超时' : (status || '测速失败');
+    // Remove "====...====" Ookla license/GDPR block when present
+    s = s.replace(/={10,}[\s\S]*?(?:accept-(?:license|gdpr)|speedtest\.net\/about\/privacy)[\s\S]*?(?:={10,}|(?=\[error\]|\[warning\]|Error:|$))/gi, ' ');
+    s = s.replace(/={5,}/g, ' ').replace(/\s+/g, ' ').trim();
+    // Prefer explicit [error] segment if present
+    const errMatch = s.match(/\[error\]\s*(.+)$/i);
+    if (errMatch && errMatch[1]) {
+      s = errMatch[1].trim();
+    }
+    if (!s) return status === 'timeout' ? 'Ookla 测速超时' : 'Ookla 测速失败（点击查看详情）';
+    return s;
+  }
+
   function toast(msg, kind) {
     const el = document.createElement('div');
     el.className = 'toast';
@@ -1206,7 +1222,7 @@
                       <div class="muted">${r.duration_ms ? fmtNum(r.duration_ms / 1000) + 's' : '-'} · ${esc(r.task_id)}</div>
                     </td>
                     <td>
-                      <div style="font-weight:600">${esc(r.node_name)}</div>
+                      <div style="font-weight:600;white-space:nowrap">${esc(r.node_name)}</div>
                       <div class="muted">${esc(r.isp || r.external_ip || '')}</div>
                     </td>
                     <td>
@@ -1215,10 +1231,10 @@
                     </td>
                     <td class="mono" style="font-size:14px;font-weight:700;color:var(--chart-1)">${r.status === 'success' ? fmtNum(r.download_mbps) : '-'}</td>
                     <td class="mono" style="font-size:14px;font-weight:700;color:var(--chart-2)">${r.status === 'success' ? fmtNum(r.upload_mbps) : '-'}</td>
-                    <td class="mono" style="white-space:nowrap">
+                    <td class="col-result-latency">
                       ${r.status === 'success'
-                        ? `<div>${fmtNum(r.ping_ms)} ms</div><div class="muted">±${fmtNum(r.jitter_ms)}ms · 丢包 ${fmtNum(r.packet_loss)}%</div>`
-                        : `<span style="color:var(--error)">${esc(r.error_msg || r.status)}</span>`}
+                        ? `<div class="mono" style="white-space:nowrap">${fmtNum(r.ping_ms)} ms</div><div class="muted mono" style="white-space:nowrap">±${fmtNum(r.jitter_ms)}ms · 丢包 ${fmtNum(r.packet_loss)}%</div>`
+                        : `<button type="button" class="result-err-btn" data-raw-result="${esc(r.id)}" title="${esc(r.error_msg || r.status)}">${esc(summarizeErrorMsg(r.error_msg, r.status))}</button>`}
                     </td>
                     <td>
                       <div>${esc(r.server_name || '-')} ${r.result_url ? `<a href="${esc(r.result_url)}" target="_blank" rel="noopener" style="color:var(--primary)">↗</a>` : ''}</div>
@@ -1264,7 +1280,7 @@
                       <div class="m-lbl">Ping ms</div>
                     </div>
                   </div>
-                ` : `<div class="error-banner">${esc(r.error_msg || r.status)}</div>`}
+                ` : `<div class="error-banner">${esc(summarizeErrorMsg(r.error_msg, r.status))}</div>`}
                 <div class="sidebar-card-row muted">
                   <span class="min-w-0" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.server_name || r.isp || '-')} · CPU ${fmtNum(r.cpu_peak_pct)}%</span>
                   <button type="button" class="btn btn-secondary btn-sm mono" data-raw-result="${esc(r.id)}">JSON</button>
@@ -1630,6 +1646,7 @@ rm -f /etc/init.d/speedhub-agent /usr/bin/speedhub-agent /etc/config/speedhub-ag
       document.getElementById('detail-modal-title').textContent = `原始回传报文 · ${rec.task_id}`;
       document.getElementById('detail-modal-body').innerHTML = `
         <div class="muted" style="font-size:12px">节点：${esc(rec.node_name)} · 引擎：${engineName(rec.engine)} · 回传时间：${fmtTime(rec.tested_at)}</div>
+        ${rec.error_msg ? `<div class="error-banner" style="white-space:pre-wrap">${esc(rec.error_msg)}</div>` : ''}
         <pre class="code-block">${esc(pretty)}</pre>
         <div style="display:flex;justify-content:flex-end">
           <button id="btn-copy-raw" type="button" class="btn btn-primary">复制 JSON</button>

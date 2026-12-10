@@ -314,6 +314,28 @@ tbody td { padding: 11px 12px; border-bottom: 1px solid var(--border); vertical-
 .node-name-btn { color: var(--fg); font-weight: 700; font-size: 13px; white-space: nowrap; }
 .node-meta-line { margin-top: 3px; white-space: nowrap; }
 .col-speed, .col-status, .col-actions { white-space: nowrap; }
+.col-result-latency { max-width: 240px; }
+.result-err-btn {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  max-width: 230px;
+  background: none;
+  border: none;
+  padding: 0;
+  margin: 0;
+  text-align: left;
+  color: var(--error);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: normal;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.result-err-btn:hover { text-decoration: underline; }
+.error-banner { word-break: break-word; overflow-wrap: anywhere; }
 .th-check-all { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; color: var(--muted); font-weight: 600; white-space: nowrap; }
 .th-check-all:hover { color: var(--fg); }
 .col-check input[type="checkbox"],
